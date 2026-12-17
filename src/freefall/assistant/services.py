@@ -106,12 +106,15 @@ def start_warmup(child):
 
 class Supervisor:
     def __init__(self):
+        self.commands = commands()
+        if (ROOT / "spark-disabled").exists():
+            self.commands.pop(SPARK_PORT, None)
         self.children = {}
         self.retry = {}
         self.missing = {}
 
     def tick(self):
-        for port, argv in commands().items():
+        for port, argv in self.commands.items():
             proc = self.children.get(port)
             if proc is not None:
                 if proc.poll() is None:

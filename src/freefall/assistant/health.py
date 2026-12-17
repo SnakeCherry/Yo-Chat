@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import asyncio
+from contextlib import asynccontextmanager
 import os
 import subprocess
 import time
@@ -98,8 +99,11 @@ class Health:
     def __init__(self, cfg):
         self.cfg = cfg
         self.state = {"speech": "starting", "local": "starting", "spark": "starting", "ssh": "checking"}
+        if (ROOT / "spark-disabled").exists():
+            self.state.update(spark="disabled", ssh="disabled")
         self.updated = {}
         self.retry_at = 0
+        self.spark_reads = set()
 
     def ready(self, key):
         return self.state[key] == "ready" and time.monotonic() - self.updated.get(key, 0) < 25
@@ -107,10 +111,24 @@ class Health:
     async def wait(self, key, seconds):
         end = time.monotonic() + seconds
         while not self.ready(key) and time.monotonic() < end:
+            if key == "spark" and self.state[key] != "starting":
+                break
             if self.state[key] in ("conflict", "auth error", "wrong route", "wrong model"):
                 break
             await asyncio.sleep(0.1)
         return self.ready(key)
+
+    @asynccontextmanager
+    async def spark_read(self):
+        """Interrupt only a blocked model read, never a local action or confirmation."""
+        if not self.ready("spark"):
+            raise TimeoutError("Spark unavailable")
+        async with asyncio.timeout(None) as deadline:
+            self.spark_reads.add(deadline)
+            try:
+                yield
+            finally:
+                self.spark_reads.discard(deadline)
 
     async def probe(self, session, key, port, entry):
         from .. import assistant
@@ -125,6 +143,10 @@ class Health:
         self.state[key] = status
         self.updated[key] = time.monotonic()
         if key == "spark":
+            if status != "ready":
+                for deadline in self.spark_reads:
+                    if not deadline.expired():
+                        deadline.reschedule(0)
             self.state["ssh"] = "connected" if status in ("ready", "wrong model", "auth error") else "check tunnel"
         if (
             key == "local"
@@ -143,13 +165,27 @@ class Health:
     async def watch(self, session):
         from .. import assistant
 
-        ports = {"speech": SPEECH_PORT, "local": PORT, "spark": SPARK_PORT}
-        while True:
-            try:
-                entries = await asyncio.to_thread(listeners)
-            except (OSError, subprocess.SubprocessError, ValueError):
-                entries = {}
-            assistant.current(self.cfg, session.platform)
-            # Publish speech immediately even while the tunnel is still connecting.
-            await asyncio.gather(*(self.probe(session, key, port, entries.get(port)) for key, port in ports.items()))
-            await asyncio.sleep(10 if all(self.ready(key) for key in ports) else 3)
+        # A stalled model endpoint must never hold up another service's refresh.
+        ports = {"speech": SPEECH_PORT, "local": PORT}
+        if self.state["spark"] != "disabled":
+            ports["spark"] = SPARK_PORT
+        pending = {}
+        try:
+            while True:
+                try:
+                    entries = await asyncio.to_thread(listeners)
+                except (OSError, subprocess.SubprocessError, ValueError):
+                    entries = {}
+                assistant.current(self.cfg, session.platform)
+                for key, port in ports.items():
+                    if key in pending:
+                        if not pending[key].done():
+                            continue
+                        if pending[key].exception() is not None:
+                            self.state[key] = "unavailable"
+                    pending[key] = asyncio.create_task(self.probe(session, key, port, entries.get(port)))
+                await asyncio.sleep(10 if all(self.ready(key) for key in ports) else 3)
+        finally:
+            for task in pending.values():
+                task.cancel()
+            await asyncio.gather(*pending.values(), return_exceptions=True)
