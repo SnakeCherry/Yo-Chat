@@ -64,6 +64,7 @@ class OpenAICompatibleProvider:
         self.think_off = think_off
         self.fast_first_turn = False
         self.spark_record = None
+        self.spark_read = None
         # Config reasoning_effort, only from create() below: the OpenRouter,
         # DeepSeek and Vercel subclasses build their own and never send it.
         self.reasoning_effort = reasoning_effort.strip()
@@ -121,8 +122,16 @@ class OpenAICompatibleProvider:
         outcome = "interrupted"
         try:
             async with aclosing(self._events(payload, stats)) as events:
-                async for text in events:
-                    yield text
+                if self.spark_read is None:
+                    async for text in events:
+                        yield text
+                else:
+                    while True:
+                        async with self.spark_read():
+                            text = await anext(events, None)
+                        if text is None:
+                            break
+                        yield text
             outcome = "complete"
         except ProviderError:
             outcome = "failed"

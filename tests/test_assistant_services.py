@@ -94,3 +94,46 @@ def test_warmup_uses_only_synthetic_silence(monkeypatch):
     monkeypatch.setattr(LocalWhisper, "transcribe", transcribe)
     svc.warm_speech(Mock(poll=Mock(return_value=None)))
     transcribe.assert_awaited_once_with(bytes(32000), 16000)
+
+
+def test_local_only_startup(tmp_path, monkeypatch):
+    from freefall.assistant import health
+
+    (tmp_path / "spark-disabled").touch()
+    monkeypatch.setattr(svc, "ROOT", tmp_path)
+    monkeypatch.setattr(health, "ROOT", tmp_path)
+    assert set(svc.Supervisor().commands) == {svc.SPEECH_PORT}
+    monitor = health.Health(Mock())
+    assert monitor.state["ssh"] == "disabled"
+    assert not asyncio.run(monitor.wait("spark", 1))
+
+
+def test_hung_spark_does_not_delay_local_refresh(monkeypatch, tmp_path):
+    from freefall.assistant import health
+
+    monkeypatch.setattr(health, "ROOT", tmp_path)
+    monkeypatch.setattr(health, "listeners", lambda: {})
+    monitor = health.Health(Mock())
+    counts = {"speech": 0, "local": 0, "spark": 0}
+
+    async def probe(session, key, port, entry):
+        counts[key] += 1
+        if key == "spark":
+            await asyncio.Event().wait()
+        monitor.state[key] = "ready"
+        monitor.updated[key] = time.monotonic()
+
+    async def go():
+        monitor.probe = probe
+        task = asyncio.create_task(monitor.watch(Mock(platform="macos")))
+        try:
+            for _ in range(90):
+                if min(counts["speech"], counts["local"]) >= 2:
+                    break
+                await asyncio.sleep(0.05)
+            assert counts == {"speech": 2, "local": 2, "spark": 1}
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(go())

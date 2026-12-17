@@ -29,7 +29,7 @@ from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop, recovery_audio
-from ..brain import BrainConfig
+from ..brain import BrainConfig, RunResult
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
 from ..config import split_spec
@@ -1160,6 +1160,8 @@ class Session:
                 draw_visible="draw.visible" in self.capabilities and not self.local,
             ),
         )
+        if planning and self.health and hasattr(b.provider, "spark_read") and (not provider or provider == cfg.provider):
+            b.provider.spark_read = getattr(self.health, "spark_read", None)
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
             b.hints.append(BACKGROUND_HINT)
         if planning and self.draw_notes:
@@ -1551,7 +1553,10 @@ class Session:
                     self.idle()
                 return self.start_instant(text, intent, mode, decider, user=user, table=table, route=route)
         self.browser_history.actions.clear()
-        if user and not routine and not provider and self.health and not await self.health.wait("spark", 1):
+        if (
+            not routine and self.health and (not provider or provider == self.cfg.provider)
+            and not await self.health.wait("spark", 1)
+        ):
             await self.assistant_notice(SPARK_FALLBACK)
             await self.label("Listening")
             return
@@ -1686,6 +1691,8 @@ class Session:
                             router.record("Spark", outcome=result.status)
                     else:
                         result = await routines.replay(b, routine)
+                        if result is None and self.health and not self.health.ready("spark"):
+                            result = RunResult("error", error=SPARK_FALLBACK, failed_model="Spark")
                         if result is None:
                             if self.guard_tripped() or self.stopping:
                                 raise ValueError("capture stopped")
@@ -1721,7 +1728,7 @@ class Session:
                 self.tasks.note(failure_note(result, message), t.id)
                 self.stopped.add(t.id)
                 log(f"task {t.id} {result.status}: {message}")
-                if router and getattr(result, "failed_model", ""):
+                if (router or getattr(b.provider, "spark_read", None) or (routine and self.health)) and getattr(result, "failed_model", ""):
                     await self.assistant_notice(SPARK_FALLBACK)
                 else:
                     await self.emit("error", code=result.status, message=message)
