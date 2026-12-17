@@ -1,0 +1,19 @@
+voices 13 paired 11
+unique normalized titles 8
+historical task states {('Spark', 'stopped'): 9, ('Native', 'done'): 2}
+delay_ms | recorded | current | lab+current | trial+current
+3.04 | Spark | Native/DaVinci Resolve | Native/DaVinci Resolve | Native/DaVinci Resolve
+12.87 | Spark | Native/DaVinci Resolve | Native/DaVinci Resolve | Native/DaVinci Resolve
+2.32 | Spark | Native/Blackboard | Native/Blackboard | Native/Blackboard
+1.19 | Spark | Native/Blackboard | Native/Blackboard | Native/Blackboard
+15.53 | Spark | Native/Blackboard | Native/Blackboard | Native/Blackboard
+1.62 | Spark | Native/Claude | Native/Claude | Native/Claude
+2.89 | Native | Native/Blackboard | Native/Blackboard | Native/Blackboard
+2.2 | Native | Native/Blackboard | Native/Blackboard | Native/Blackboard
+4.6 | Spark | Native/Claude | Native/Claude | Native/Claude
+2.5 | Spark | Spark | Spark | Native/Claude
+4.33 | Spark | Spark | Spark | clarify
+{'Spark': 9, 'Native': 2}
+{'Native': 9, 'Spark': 2}
+{'Native': 9, 'Spark': 2}
+{'Native': 10, 'clarify': 1}

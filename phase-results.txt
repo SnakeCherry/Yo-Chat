@@ -1,0 +1,12 @@
+resolve {'routine': Counter({'correct': 288, 'pass': 180}), 'protected': Counter({'pass': 113, 'clarify': 36}), 'speech': Counter({'pass': 12, 'correct': 12}), 'uncertain': Counter({'clarify': 9, 'pass': 1})}
+full {'routine': Counter({'correct': 468}), 'protected': Counter({'pass': 149}), 'speech': Counter({'correct': 24}), 'uncertain': Counter({'clarify': 10})}
+original 26040 p95 microseconds 12.75
+session 26040 p95 microseconds 5.959
+routine 18720 p95 microseconds 5.333
+protected 5960 p95 microseconds 6.458
+uncertain 400 p95 microseconds 14.916
+speech 960 p95 microseconds 4.292
+stop 1000 p95 microseconds 2.667
+paired 11 historical/current/phase Counter({'Spark': 9, 'Native': 2}) Counter({'Native': 9, 'Spark': 2}) Counter({'Native': 10, 'clarify': 1})
+replay decision p95 ms 0.233
+logged transcription stage p95 ms 175.55
