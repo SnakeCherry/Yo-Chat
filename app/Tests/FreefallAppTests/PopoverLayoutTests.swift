@@ -41,10 +41,13 @@ import Testing
         for _ in 0..<200 {
             host.view.layoutSubtreeIfNeeded()
             let size = host.sizeThatFits(in: CGSize(width: 360, height: limit))
-            if let scroll = scrollView(in: host.view), let doc = scroll.documentView,
-               scroll.contentSize.height > 0, doc.frame.height >= scroll.contentSize.height,
-               (doc.frame.height > scroll.contentSize.height) == overflow,
-               (size.height == limit) == overflow {
+            // Idle has no activity list. Wait for the task's scroll view to disappear.
+            if !overflow, scrollView(in: host.view) == nil, size.height < limit {
+                return size
+            }
+            if overflow, let scroll = scrollView(in: host.view), let doc = scroll.documentView,
+               scroll.contentSize.height > 0, doc.frame.height > scroll.contentSize.height,
+               size.height == limit {
                 return size
             }
             try await Task.sleep(for: .milliseconds(10))
@@ -54,7 +57,7 @@ import Testing
     }
 
     let idle = try await settle(overflow: false)
-    #expect(idle.width == 360 && idle.height < limit)
+    #expect(idle.width == 360 && idle.height > 0 && idle.height < 300)
     var task = TaskRecord(id: "1", title: "Test", state: "active", started: Date(), mode: "background")
     task.steps = (1...60).map { Step(id: String($0), line: "test", text: "Step \($0)", status: .done) }
     state.tasks = [task]

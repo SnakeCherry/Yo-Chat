@@ -72,6 +72,9 @@ struct SettingsView: View {
                 LabeledContent("Input mode") {
                     ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent).frame(width: 320)
                 }
+                Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
+                     ? "The Demo model plans actions without clicking."
+                     : state.mode.note).font(T.callout).foregroundStyle(P.ink2)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {
                         Text("Speed").accessibilityHidden(true)
@@ -416,9 +419,12 @@ struct SettingsView: View {
                         .font(T.callout).foregroundStyle(P.ink2)
                     if state.preferenceError { Text("Check local/config/voice.json before enabling hands-free.").foregroundStyle(P.holdDeep) }
                 }
-                Section(header: FormHeader("Speech to text")) {
+                Section(header: FormHeader("Speech and services")) {
                     LabeledContent("Whisper on this Mac") { Text(state.services["speech"] ?? "Connecting…") }
-                    Text("Freefall starts Whisper automatically. While waiting, only the local wake detector listens. After the wake phrase, Whisper transcribes requests and follow-ups on this Mac. Complex requests can send text and screen content to Spark.")
+                    LabeledContent("Qwen", value: state.services["local"] ?? "Connecting…")
+                    LabeledContent("SSH", value: state.services["ssh"] ?? "Connecting…")
+                    LabeledContent("Spark vision", value: state.services["spark"] ?? "Connecting…")
+                    Text("Yo Chat starts Whisper automatically. While waiting, only the local wake detector listens. After the wake phrase, Whisper transcribes requests and follow-ups on this Mac. Complex requests can send text and screen content to Spark.")
                         .font(T.callout).foregroundStyle(P.ink2)
                     if state.wakeToken != nil {
                         Button("Turn off hands-free") { state.setHandsFree(false) }

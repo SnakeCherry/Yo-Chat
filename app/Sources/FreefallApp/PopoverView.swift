@@ -2,7 +2,7 @@ import FreefallClient
 import FreefallCore
 import SwiftUI
 
-/// Menu-bar popover: ask, pick a mode, watch the steps. Width 360.
+/// Menu-bar popover: ask, talk and watch active steps. Width 360.
 struct PopoverView: View {
     @ObservedObject var state: AppState
     var openSettings: () -> Void = {}
@@ -28,14 +28,6 @@ struct PopoverView: View {
         VStack(spacing: 0) {
             header.padding(.horizontal, 14).padding(.vertical, 9)
                 .background(P.titleBar).padding(.bottom, 10)
-            if state.usesSpark {
-                VStack(alignment: .leading, spacing: 3) {
-                Toggle("\(state.assistantPrefs.phrase) · Hands-free", isOn: Binding(get: { state.wakeToken != nil }, set: { state.setHandsFree($0) }))
-                    .toggleStyle(.switch).controlSize(.small)
-                    .disabled(state.wakeToken == nil && (state.services["speech"] != "ready" || state.listening || !state.voiceStaysLocal))
-                Text(wakeHint).font(T.callout).foregroundStyle(P.ink2)
-                }.padding(.horizontal, 14).padding(.bottom, 8)
-            }
             if let note = state.brainNote, state.status != .connected {
                 brainProblem(note).padding(.horizontal, 14).padding(.bottom, 10)
             }
@@ -53,10 +45,10 @@ struct PopoverView: View {
             if let note = state.updateNote {
                 updateNotice(note).padding(.horizontal, 14).padding(.top, 6)
             }
-            mode.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
-            if maximumHeight != nil {
+            assistantUpdates.padding(.horizontal, 14).padding(.bottom, 10)
+            if maximumHeight != nil && (state.answer != nil || state.current != nil) {
                 // Its natural height until the screen runs out; then only the
-                // answer, the steps and Recent scroll, and the controls stay.
+                // answer and the steps scroll, and the controls stay.
                 ScrollView {
                     activity.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { activityHeight = $0 }
                 }
@@ -84,8 +76,6 @@ struct PopoverView: View {
                 Divider().overlay(P.hairline)
                 now(t).padding(14)
             }
-            Divider().overlay(P.hairline)
-            recent.padding(14)
         }
     }
 
@@ -145,7 +135,10 @@ struct PopoverView: View {
     var sending: some View {
         HStack(spacing: 6) {
             Circle().fill(P.canopy).frame(width: 6, height: 6)
-            Text(state.sendingText).font(T.callout).foregroundStyle(P.ink2).lineLimit(2)
+            let summary = state.usesSpark && state.captureMode != .app
+                ? "Spark can see requests and screenshots" : state.sendingText
+            Text(summary).font(T.callout).foregroundStyle(P.ink2).lineLimit(2)
+                .help(state.sendingText)
             Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine)
@@ -178,50 +171,42 @@ struct PopoverView: View {
     }
 
     var askField: some View {
-        HStack(spacing: 8) {
-            Button { state.listening ? state.stopListening() : state.startListening() } label: {
-                ZStack {
-                    Circle().fill(state.listening ? P.canopy : Color.clear)
-                    Circle().stroke(state.listening ? Color.clear : P.canopy, lineWidth: 1.2)
-                    Image(systemName: "mic.fill").font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(state.listening ? P.stratos : P.ink2)
-                }
-                .frame(width: 28, height: 28)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
-            .help("Talk: hold \(state.companion.talk.display)")
-            TextField("Say Yo Chat to do something", text: $state.draft)
-                .textFieldStyle(.plain)
-                .font(T.body)
-                .foregroundStyle(P.ink)
-                .focused($askFocused)
-                .onSubmit { state.ask(state.draft) }
-        }
-        .padding(.leading, 6)
-        .padding(.trailing, 8)
-        .frame(height: 40)
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surfaceSunken))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(askFocused ? P.canopy.opacity(0.6) : P.hairline, lineWidth: askFocused ? 1.5 : 0.5))
+        TextField("Ask Yo Chat", text: $state.draft)
+            .textFieldStyle(.plain)
+            .font(T.body)
+            .foregroundStyle(P.ink)
+            .focused($askFocused)
+            .onSubmit { state.ask(state.draft) }
+            .padding(.horizontal, 12)
+            .frame(height: 40)
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surfaceSunken))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(askFocused ? P.canopy.opacity(0.6) : P.hairline, lineWidth: askFocused ? 1.5 : 0.5))
     }
 
-    /// The talk shortcut, in words, right under the field (users asked for a
-    /// shortcut that already existed), plus the instant commands.
     var talkHint: some View {
         HStack(spacing: 6) {
-            Text("Hold").font(T.caption).foregroundStyle(P.ink2)
-            Keycap(text: state.companion.talk.display)
-            Text("to talk from any app").font(T.caption).foregroundStyle(P.ink2)
-            Spacer(minLength: 4)
-            Text("Instant: \u{201C}scroll down\u{201D}").font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
-                .help("Instant commands need no model: " + Freefall.instantExamples.joined(separator: ", "))
+            HStack(spacing: 5) {
+                Text("Hold")
+                Keycap(text: state.companion.talk.display)
+                Text("to talk")
+            }
+            .font(T.caption).foregroundStyle(P.ink2)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Hold \(state.companion.talk.words) to talk")
+            Spacer()
+            if state.usesSpark {
+                Toggle(wakeLabel, isOn: Binding(get: { state.wakeToken != nil }, set: { state.setHandsFree($0) }))
+                    .toggleStyle(.switch).controlSize(.small)
+                    .disabled(state.wakeToken == nil && (state.services["speech"] != "ready" || state.listening || !state.voiceStaysLocal))
+                    .help("Keeps the mic on locally for “\(state.assistantPrefs.phrase)”. Follow up for \(state.assistantPrefs.seconds) seconds.")
+            } else {
+                Toggle("Live", isOn: Binding(get: { state.live }, set: { state.setLive($0) }))
+                    .toggleStyle(.switch).controlSize(.small)
+                    .help(state.liveDetail ?? "Talk while Yo Chat watches and acts")
+            }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Talk shortcut: hold \(state.companion.talk.words), from any app")
     }
 
-    /// Under the talk hint: the shortcut was changed for this Mac, or the
-    /// chosen one is held by macOS or another app (also in Settings > Shortcuts).
     func shortcutNotice(_ note: String, dismissable: Bool) -> some View {
         HStack(alignment: .top, spacing: 6) {
             Image(systemName: "keyboard").font(.system(size: 10)).foregroundStyle(P.hold)
@@ -248,33 +233,16 @@ struct PopoverView: View {
     }
 
     /// Live: always-on voice + screen session (README: Live mode).
-    var liveToggle: some View {
-        HStack(spacing: 8) {
-            Circle().fill(state.live ? P.canopy : P.ink3).frame(width: 6, height: 6)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Live").font(T.label).foregroundStyle(P.ink)
-                Text(state.live ? (state.liveDetail ?? "Listening and watching") : "Talk while it watches and acts")
-                    .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
-            }
-            Spacer()
-            Toggle("", isOn: Binding(get: { state.live }, set: { state.setLive($0) }))
-                .toggleStyle(.switch).controlSize(.small).labelsHidden()
-                .accessibilityLabel("Live mode")
-        }
-    }
-
-    var wakeHint: String {
+    private var wakeLabel: String {
         switch state.wakeState {
-        case "active":
-            if state.wakeSpeaking { return "Mic on · Hearing you…" }
-            return "Mic on · \(state.wakeSeconds)s to follow up or say “that’s enough”"
-        case "waiting": return "Mic on · Waiting locally for “\(state.assistantPrefs.phrase)”"
-        case "starting": return "Preparing local wake detector…"
-        default: return "Keeps the mic on locally. Follow up for \(state.assistantPrefs.seconds) seconds."
+        case "active": return state.wakeSpeaking ? "Listening…" : "Mic on · \(state.wakeSeconds)s"
+        case "waiting": return "Mic on · \(state.assistantPrefs.phrase)"
+        case "starting": return "Starting…"
+        default: return "Hands-free"
         }
     }
 
-    var mode: some View {
+    private var assistantUpdates: some View {
         VStack(alignment: .leading, spacing: 7) {
             if state.usesSpark {
                 if let title = state.assistantOffer["title"], let id = state.assistantOffer["id"], let action = state.assistantOffer["action"] {
@@ -294,16 +262,10 @@ struct PopoverView: View {
                 if state.label == .working && !state.assistantDetail.isEmpty {
                     Text(state.assistantDetail).font(T.label)
                 }
-                let info = state.services
-                Text("Mac speech \(info["speech"] ?? "…") · Qwen \(info["local"] ?? "…")")
-                Text("SSH \(info["ssh"] ?? "…") · Spark vision \(info["spark"] ?? "…")")
-                if let warning = info["config"], !warning.isEmpty { Text(warning).foregroundStyle(P.holdDeep) }
-            } else { liveToggle.padding(.bottom, 3) }
-            ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
-            Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
-                 ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."
-                 : state.mode.note).font(T.callout).foregroundStyle(P.ink2)
-                .animation(Theme.Motion.snappy, value: state.mode)
+                if let warning = state.services["config"], !warning.isEmpty {
+                    Text(warning).foregroundStyle(P.holdDeep)
+                }
+            }
         }
     }
 
@@ -384,26 +346,6 @@ struct PopoverView: View {
         .accessibilityValue("\(s.status.rawValue), \(String(format: "%.1f", s.totalMs / 1000)) seconds")
     }
 
-    var recent: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            SectionHeader(text: "Recent", trailing: AnyView(Button("See all", action: openHistory).buttonStyle(LinkButton())))
-            if state.recent.isEmpty {
-                Text("Nothing yet. Ask for something above.").font(T.callout).foregroundStyle(P.ink2).frame(height: 26)
-            }
-            ForEach(state.recent) { t in
-                HStack(spacing: 8) {
-                    StepGlyph(status: t.landed ? .done : .failed)
-                    Text(t.title).font(T.body).foregroundStyle(P.ink).lineLimit(1).truncationMode(.middle)
-                    Spacer()
-                    Text(formatDuration(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
-                    Text(ago(t.started)).font(T.caption).foregroundStyle(P.ink3).frame(width: 34, alignment: .trailing)
-                }
-                .frame(height: 26)
-                .accessibilityElement(children: .combine)
-            }
-        }
-    }
-
     var footer: some View {
         HStack(spacing: 14) {
             Button("History", action: openHistory).buttonStyle(LinkButton())
@@ -414,13 +356,4 @@ struct PopoverView: View {
     }
 
     func elapsed(_ s: Double) -> String { String(format: "%d:%02d", Int(s) / 60, Int(s) % 60) }
-
-    func ago(_ d: Date) -> String {
-        let s = Date().timeIntervalSince(d)
-        if s < 3600 { return "\(max(1, Int(s / 60))) m" }
-        if s < 86400 { return "\(Int(s / 3600)) h" }
-        let f = DateFormatter()
-        f.dateFormat = "EEE"
-        return f.string(from: d)
-    }
 }
