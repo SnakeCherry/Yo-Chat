@@ -1534,3 +1534,104 @@ def test_spark_outage_keeps_shortcuts_working(router, monkeypatch, available):
             s.health.wait.assert_awaited_once_with("spark", 1)
 
     asyncio.run(asyncio.wait_for(go(), 5))
+
+
+def test_offline_speech_and_classifier(router, monkeypatch):
+    from freefall.assistant import health, services
+    from freefall.audio.stt import LocalWhisper
+
+    monkeypatch.setenv("FREEFALL_ASSISTANT_SPARK", "1")
+    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", services.SPEECH_URL)
+    monkeypatch.setattr(health, "ROOT", assistant.ROOT)
+    (assistant.ROOT / "spark-disabled").touch()
+    (assistant.ROOT / "runtime/router.pid").touch()
+    monkeypatch.setattr(health, "listeners", lambda: {})
+    ports = []
+
+    def check(port, *args):
+        ports.append(port)
+        return "ready"
+
+    monkeypatch.setattr(health, "check", check)
+    monkeypatch.setattr(LocalWhisper, "transcribe", AsyncMock(return_value="Bring up the OpenAI application"))
+
+    async def respond(self, url, **kwargs):
+        assert url == "http://127.0.0.1:18179/v1/chat/completions"
+        return httpx.Response(200, request=httpx.Request("POST", url),
+                              json={"choices": [{"message": {"content": '{"action":"open"}'}}]})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", respond)
+
+    async def go():
+        async with client("drive", provider="openai-compatible:holo4-27b", decider="local", stt="whisper-local") as (ws, s):
+            await until(ws, "assistant.services", speech="ready", local="ready", spark="disabled")
+            assert set(ports) == {services.SPEECH_PORT, assistant.PORT}
+            await s.listen(b"\x00\x08" * 12000)
+            command = (await until(ws, "computer.commands"))["cmds"][0]
+            assert 'open "ChatGPT"' == command["line"]
+            await ack(ws, command)
+            await s.job
+
+    asyncio.run(asyncio.wait_for(go(), 5))
+
+
+def test_offline_routine_handoff(router, monkeypatch):
+    from freefall.server import routines
+    from freefall.brain import Brain
+
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+    monkeypatch.setattr(routines, "replay", AsyncMock(return_value=None))
+    run = AsyncMock()
+    monkeypatch.setattr(Brain, "run", run)
+
+    async def go():
+        async with client("drive", provider="openai-compatible:spark", decider="local") as (ws, s):
+            s.health = SimpleNamespace(ready=lambda key: False)
+            s.target_app = "com.apple.Safari"
+            s.capture_mode = "app"
+            s.routines["example"] = SimpleNamespace(target=s.target_app)
+            await s.start("run example", user=True)
+            await until(ws, "live.transcript", role="agent", text="Unable to figure that out right now.")
+            await s.job
+            routines.replay.assert_awaited_once()
+            run.assert_not_awaited()
+            assert not s.turn_busy()
+
+    asyncio.run(asyncio.wait_for(go(), 5))
+
+
+def test_spark_disconnect_interrupts_read_and_recovers(router, monkeypatch):
+    from freefall.assistant import health
+    from freefall.providers import openai_compatible as api
+
+    async def go():
+        monitor = health.Health(SimpleNamespace(provider="openai-compatible:holo4-27b", api_key=lambda _: None))
+        session = SimpleNamespace(emit=AsyncMock())
+        statuses = iter(["ready", "offline", "ready"])
+        monkeypatch.setattr(health, "check", lambda *args: next(statuses))
+        provider = OpenAICompatibleProvider("holo4-27b", None, "http://127.0.0.1:8002/v1")
+        provider.spark_read = monitor.spark_read
+        started = asyncio.Event()
+
+        async def stream(*args, **kwargs):
+            if not started.is_set():
+                started.set()
+                await asyncio.Event().wait()
+            yield {"choices": [{"delta": {"content": "done"}}]}
+
+        monkeypatch.setattr(api, "sse_json", stream)
+
+        async def request():
+            return [part async for part in provider.stream([])]
+
+        await monitor.probe(session, "spark", 8002, None)
+        task = asyncio.create_task(request())
+        await started.wait()
+        await monitor.probe(session, "spark", 8002, None)
+        with pytest.raises(TimeoutError):
+            await task
+        assert not monitor.spark_reads
+        await monitor.probe(session, "spark", 8002, None)
+        assert await request() == ["done"]
+
+    asyncio.run(asyncio.wait_for(go(), 3))
