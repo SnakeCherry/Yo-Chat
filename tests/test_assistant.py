@@ -1326,6 +1326,7 @@ def test_library_wire_never_plans(router, monkeypatch, library):
     ("Could you get another tab going and look up the weather in Durham?",
      ['open "https://www.google.com/search?q=the+weather+in+Durham"']),
     ("search for laptops under £800", ['open "https://www.google.com/search?q=laptops+under+%C2%A3800"']),
+    ("search up the weather in Durham", ['open "https://www.google.com/search?q=the+weather+in+Durham"']),
     ("move this window to the left", ["press fn+control+left"]),
     ("maximise this window", ["press fn+control+up"]),
     ("minimize the window", ["press cmd+m"]),

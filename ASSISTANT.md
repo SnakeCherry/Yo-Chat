@@ -117,7 +117,7 @@ The caption panel on the main display shows the preview, recognised command and 
 
 ### Browser shortcuts and deployment
 
-In full-screen Drive or Background, try “open a new tab”, “restore the last closed tab”, “go back twice” or “select the address bar”. Yo Chat rechecks the front browser before sending keys. With no supported browser in front, a new tab targets Firefox. “Search the web for …” opens Google in Firefox. Search terms go to Google. “Another one” repeats a successful new, next or previous tab command in the same browser for up to 60 seconds. Stop clears this temporary context. Qwen can map indirect tab requests to a small list of shortcuts. Unresolved requests retain the Spark route.
+In full-screen Drive or Background, try “open a new tab”, “restore the last closed tab”, “go back twice” or “select the address bar”. Yo Chat rechecks the front browser before sending keys. With no supported browser in front, a new tab targets Firefox. “Search the web for …”, “search up …”, “google …” or “look up …” opens Google in Firefox. Search terms go to Google. “Another one” repeats a successful new, next or previous tab command in the same browser for up to 60 seconds. Stop clears this temporary context. Qwen can map indirect tab requests to a small list of shortcuts. Unresolved requests retain the Spark route.
 
 The local build includes the matching Python source and shows the Git revision in Settings. It shares the installation’s existing virtual environment, configuration and models. To publish from a linked worktree, set YOCHAT_INSTALL_ROOT to the absolute path of the installation checkout when running ./scripts/assistant-build. The builder checks both directories belong to the same repository and verifies the signed bundle before swapping it into place. Rebuild from an earlier revision to roll back.
 
@@ -130,3 +130,9 @@ The last five shortcut actions expire after 60 seconds. The assistant retains sh
 Run `./scripts/assistant metrics` in an installation checkout of this branch for median and 95th-percentile component timings. Task completion measures acknowledgement, not whether the recogniser chose the intended action. The logged intervals can overlap. A routing-only test excludes speech, model inference, execution and app startup.
 
 For a linked worktree deployment, `YOCHAT_KEEP_ICON=1` retains the installed app icon. If the installation changes during compilation the builder stops before swapping bundles.
+
+### Blackboard sign-in
+
+After “open Blackboard”, if Firefox shows a Microsoft sign-in page, Yo Chat clicks the Durham account, types the password from the macOS Keychain, chooses “I can't use my Outlook mobile app right now”, reads the code for that account from the 2FA tool and types it. Already signed in means nothing extra happens. It stops if the page is not what it expects and never retries. “Chat, stop” cancels it.
+
+One-time setup: `security add-generic-password -s yochat-durham -a fkfz62 -w` (prompts for the password), then `./scripts/assistant login calibrate` for the click positions. Settings live in `local/config/login.json`; the password is never stored there. `./scripts/assistant login run` tests it from the terminal.
