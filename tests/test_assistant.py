@@ -1636,3 +1636,14 @@ def test_spark_disconnect_interrupts_read_and_recovers(router, monkeypatch):
         assert await request() == ["done"]
 
     asyncio.run(asyncio.wait_for(go(), 3))
+
+
+def test_transcribe_routes_natively_to_dictation_hotkey(router):
+    intent, route, _ = asyncio.run(router.route("transcribe this"))
+    assert (intent.kind, route) == ("press", "Native") and intent.keys[-1].startswith("f")
+
+
+def test_click_by_text_in_a_table(router):
+    table = SimpleNamespace(truncated=False, elements={5: {"role": "AXLink", "title": "Applied Security"}})
+    intent, route, _ = asyncio.run(router.route("click applied security", table=table))
+    assert (intent.kind, intent.text, route) == ("element", "5", "Native")
