@@ -23,7 +23,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import assistant, draw, instant
-from ..assistant import context as desktop, control, download, login, ocr, shadow100, wake
+from ..assistant import context as desktop, control, download, login, ocr, shadow100, shazam, wake
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
@@ -1428,7 +1428,14 @@ class Session:
                 if (login.OPEN_BLACKBOARD.fullmatch(router.expand(text)) and login.allowed(self)
                         and login.configured(assistant.ROOT) and not (getattr(self, "login_job", None) and not self.login_job.done())):
                     router.record("Native", action="blackboard_login")
-                    self.login_job = asyncio.create_task(login.job(self, assistant.ROOT))
+                    self.login_job = self.side_job(login.job(self, assistant.ROOT))
+                if shazam.REQUEST.fullmatch(router.expand(text).strip()) and login.allowed(self):
+                    if getattr(self, "shazam_job", None) and not self.shazam_job.done():
+                        await self.assistant_notice("Already listening · Chat, stop cancels it")
+                    else:
+                        router.record("Native", action="shazam")
+                        self.shazam_job = self.side_job(shazam.job(self))
+                    return
                 if re.fullmatch(r"stop (?:the )?music[.!?]*", text, re.I) and self.music_process:
                     self.stop_music()
                     await self.assistant_notice("Stopped mpv")
@@ -2177,6 +2184,14 @@ class Session:
         self.job = asyncio.create_task(run())
         return self.job
 
+    def side_job(self, coro):
+        """A background task that runs beside the planner and is cancelled by Chat, stop."""
+        jobs = self.__dict__.setdefault("side_jobs", set())
+        task = asyncio.create_task(coro)
+        jobs.add(task)
+        task.add_done_callback(jobs.discard)
+        return task
+
     async def stop(self, notify=True):
         self.stopping = True
         self.last_adjustment = None
@@ -2210,6 +2225,9 @@ class Session:
             # has let go of the turn before the next request is accepted.
             cancelled.extend(self.downloads.values())
             self.downloads.clear()
+            for side in list(self.__dict__.get("side_jobs", ())):
+                side.cancel()
+                cancelled.append(side)
             waits = [asyncio.gather(*cancelled, return_exceptions=True)]
             if tools:
                 # A cancelled Live tool lets go of the turn first, then sends

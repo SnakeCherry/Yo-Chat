@@ -147,3 +147,7 @@ One-time setup: `security add-generic-password -s yochat-durham -a fkfz62 -w` (p
 If “click applied security” finds nothing in the accessibility table, Yo Chat reads the main display with Apple's built-in text recognition (no language model, about one second) and clicks the centre of the phrase. It acts only when the phrase appears exactly once, or once as a whole label. If it appears several times you get “appears 3 times, say more of the name”. It never clicks from OCR text containing words like delete, pay, send, submit, confirm, sign out or password, and it ignores compound requests. Anything it cannot place goes to the screen model as before. Needs Drive or Background with full-screen sharing. The screenshot is a private temp file, deleted straight after reading.
 
 Try it without clicking: `./scripts/assistant ocr find applied security` prints where the phrase is on the main display. The first run compiles a small Swift helper into `local/runtime/ocr-find`. Only the main display is searched.
+
+### Shazam this
+
+“Shazam this” (also “what song is this”, “what's playing”, “identify this song”) runs your Shortcut named **Shazam shortcut**, which uses macOS music recognition. Any text the Shortcut outputs appears in the menu. Change the name with `"shazam_shortcut"` in `local/config/settings.json`. If that Shortcut does not exist, Shazam.app opens instead. Needs Drive or Background with full-screen sharing.
