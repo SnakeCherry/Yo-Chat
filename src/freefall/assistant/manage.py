@@ -301,6 +301,19 @@ def main(args):
             print("Speech detection:", "Silero" if SILERO.is_file() else "Energy")
             print("Yo Chat:", "installed" if (ROOT / "models/wake/tokens.txt").exists() else "absent")
             print("qwen3-4b:", "installed" if MODEL.exists() else "absent", "router PID:", running())
+        case ["login", "calibrate"]:
+            from . import login
+            login.calibrate(ROOT)
+        case ["login", "run"]:
+            from . import login
+            try:
+                print("Switch to Firefox on the sign-in page now.")
+                for n in range(6, 0, -1):
+                    print(f"  starting in {n}", end="\r", flush=True)
+                    time.sleep(1)
+                login.run(login.load(ROOT))
+            except login.LoginStop as why:
+                raise SystemExit(str(why))
         case ["metrics"]:
             from .metrics import report
             print(report(ROOT / "logs/timings.jsonl"))

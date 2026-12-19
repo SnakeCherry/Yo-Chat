@@ -144,7 +144,7 @@ def match(request, bundle, recent=None):
         query = (m[1] or m[2]).strip(" “”\"")
         if query and len(query) <= 100 and not re.search(r"\b(?:and then|and click|button|password|passcode|secret|token)\b", query, re.I):
             return Intent("sequence", steps=(action("find", bundle), Intent("find_text", text=query)))
-    if m := re.fullmatch(r"(?:(?:open|give me|bring up|get) (?:a new|another|a fresh) tab(?: going)? and )?(?:google|search (?:google |the web )?for|look up) (.{1,100})", text, re.I):
+    if m := re.fullmatch(r"(?:(?:open|give me|bring up|get) (?:a new|another|a fresh) tab(?: going)? and )?(?:google|search (?:google |the web )?for|search up(?! (?:this |the )?song\b)|look up) (.{1,100})", text, re.I):
         if re.search(r"\b(?:password|passcode|secret|token|api key)\b", m[1], re.I):
             return Intent("clarify", text="Please leave private information out of web searches.")
         if not re.search(r"\b(?:and then|then|and (?:open|play|send|click|type|download)|on youtube)\b", m[1], re.I):

@@ -23,7 +23,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import assistant, draw, instant
-from ..assistant import context as desktop, control, download, shadow100, wake
+from ..assistant import context as desktop, control, download, login, shadow100, wake
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
@@ -1425,6 +1425,10 @@ class Session:
                             download.run(self, router, match["url"] or match["link"], fmt)
                         )
                     return
+                if (login.OPEN_BLACKBOARD.fullmatch(router.expand(text)) and login.allowed(self)
+                        and login.configured(assistant.ROOT) and not (getattr(self, "login_job", None) and not self.login_job.done())):
+                    router.record("Native", action="blackboard_login")
+                    self.login_job = asyncio.create_task(login.job(self, assistant.ROOT))
                 if re.fullmatch(r"stop (?:the )?music[.!?]*", text, re.I) and self.music_process:
                     self.stop_music()
                     await self.assistant_notice("Stopped mpv")

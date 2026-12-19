@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import uuid
 from urllib.parse import quote_plus
-from . import context as desktop, music, controls, lexicon
+from . import context as desktop, music, controls, lexicon, locate
 from contextvars import ContextVar
 from collections import OrderedDict
 import json
@@ -46,6 +46,26 @@ COMPLEX_VISUAL = re.compile(
     re.I,
 )
 BUTTON = re.compile(r"(?:please )?(?:click|press|tap)(?: on)? (?:the )?([\w ’'\-]{1,64}?)(?: button)?[.!]?", re.I)
+
+
+TRANSCRIBE = re.compile(
+    r"(?:please )?(?:transcribe(?: (?:this|that|me|what i say|my voice|everything))?"
+    r"|(?:start|begin|turn on) (?:transcri(?:bing|ption)|dictation|dictating)|dictate)[.!?]*", re.I
+)
+OPENWHISPR_ENV = Path.home() / "Library/Application Support/open-whispr/.env"
+
+
+def dictation_keys():
+    """OpenWhispr's own dictation hotkey, so this follows it if you change it there."""
+    try:
+        for line in OPENWHISPR_ENV.read_text().splitlines():
+            if line.startswith("DICTATION_KEY="):
+                keys = instant.parse_combo(line.partition("=")[2].strip())
+                if keys:
+                    return tuple(keys)
+    except (OSError, ValueError):
+        pass
+    return ("fn", "f5")
 
 
 def norm(s):
@@ -326,6 +346,9 @@ class Router:
                 return instant.Intent("sequence", steps=(
                     instant.Intent("pause_media"), instant.Intent("press", keys=(volume.split()[1],))
                 ))
+        if TRANSCRIBE.fullmatch(request.strip()):
+            # OpenWhispr is in tap mode: one press starts it and it runs until you press the button again.
+            return instant.Intent("press", keys=dictation_keys())
         if re.fullmatch(r"(?:please )?close (?:the )?(?:terminal|kitty|kittie)(?: window)?[.!?]*", request, re.I):
             return instant.Intent("close_window", text="kitty")
         if re.fullmatch(r"(?:please )?close (?:this|the current|the front|current) (?:window|app|application)[.!?]*", request, re.I):
@@ -462,6 +485,8 @@ class Router:
             ]
             if len(matches) == 1:
                 intent = instant.Intent("element", text=str(matches[0]))
+        if not intent and table:
+            intent = locate.find(request, table)
         route = "Native"
         if not intent:
             inference_start = time.monotonic()
