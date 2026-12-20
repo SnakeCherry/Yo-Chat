@@ -847,6 +847,19 @@ public final class ClientSession {
         return id
     }
 
+    /// `ig:CODE` for an instagram.com reel, post or tv link, else nil. The brain validates it again.
+    static func instagramToken(_ address: String) -> String? {
+        guard let url = URLComponents(string: address), url.scheme == "https",
+              ["www.instagram.com", "instagram.com"].contains(url.host ?? ""),
+              url.user == nil, url.password == nil, url.port == nil else { return nil }
+        let parts = url.path.split(separator: "/").map(String.init)
+        for (i, part) in parts.enumerated().dropLast() where ["reel", "reels", "p", "tv"].contains(part) {
+            let code = parts[i + 1]
+            if code.range(of: "^[A-Za-z0-9_-]{5,20}$", options: .regularExpression) != nil { return "ig:" + code }
+        }
+        return nil
+    }
+
     static func currentVideo() -> String {
         guard let app = Apps.frontmost, app.bundleIdentifier == "org.mozilla.firefox",
               let window = AXNode.application(pid: app.processIdentifier).node(kAXFocusedWindowAttribute) else { return "" }
@@ -855,7 +868,7 @@ public final class ClientSession {
             address = (web.attr(kAXURLAttribute) as? URL)?.absoluteString ?? web.string(kAXURLAttribute)
         }
         guard Apps.frontmost?.processIdentifier == app.processIdentifier else { return "" }
-        return address.flatMap(youtubeID) ?? ""
+        return address.flatMap(youtubeID) ?? address.flatMap(instagramToken) ?? ""
     }
 
     // MARK: - Incoming

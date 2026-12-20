@@ -175,3 +175,70 @@ def test_cancelling_shazam_kills_the_shortcut(monkeypatch, tmp_path):
 
     asyncio.run(go())
     assert killed == [1]
+
+
+def test_latest_tag_reads_a_copy_and_newer_entry_wins(tmp_path):
+    import sqlite3
+    from freefall.assistant import shazam
+
+    db = tmp_path / "ShazamDataModel.sqlite"
+    con = sqlite3.connect(db)
+    con.execute("create table ZSHTAGRESULTMO (ZDATE real, ZTRACKNAME text, ZSUBTITLE text)")
+    con.execute("insert into ZSHTAGRESULTMO values (100.0, 'Old Song', 'Old Artist')")
+    con.commit()
+    assert shazam.latest_tag(db) == (100.0, "Old Song", "Old Artist")
+    con.execute("insert into ZSHTAGRESULTMO values (200.0, 'The Cure', 'Olivia Rodrigo')")
+    con.commit(); con.close()
+    assert shazam.latest_tag(db)[1:] == ("The Cure", "Olivia Rodrigo")
+    assert shazam.latest_tag(tmp_path / "missing.sqlite") is None
+
+
+# --- downloads: Instagram and confirmation ---
+def test_instagram_links_and_tokens():
+    from freefall.assistant import download as d
+
+    for url in ("https://www.instagram.com/reel/C1abc23DEf/", "https://instagram.com/reels/C1abc23DEf/?igsh=x",
+                "https://www.instagram.com/someone/p/C1abc23DEf/", "https://www.instagram.com/tv/C1abc23DEf"):
+        assert d.source(url) == ("instagram", "C1abc23DEf"), url
+    assert d.source("ig:C1abc23DEf") == ("instagram", "C1abc23DEf")
+    assert d.source("B402rKl4bUg") == ("youtube", "B402rKl4bUg")
+    assert d.source("https://youtu.be/B402rKl4bUg") == ("youtube", "B402rKl4bUg")
+    for bad in ("https://instagram.com.evil.test/reel/C1abc23DEf/", "http://www.instagram.com/reel/C1abc23DEf/",
+                "https://www.instagram.com/explore/", "ig:../../etc", ""):
+        assert d.source(bad) is None, bad
+
+
+def test_instagram_command_line_and_cookie_opt_in():
+    from freefall.assistant import download as d
+
+    args = d.arguments("yt-dlp", "C1abc23DEf", "mp4", "instagram")
+    assert args[-1] == "https://www.instagram.com/p/C1abc23DEf/" and args[args.index("-t") + 1] == "mp4"
+    assert "--cookies-from-browser" not in args
+    assert d.arguments("yt-dlp", "C1abc23DEf", "mp4", "instagram", "firefox")[-6:-4] == ["--cookies-from-browser", "firefox"] or \
+        "--cookies-from-browser" in d.arguments("yt-dlp", "C1abc23DEf", "mp4", "instagram", "firefox")
+    assert "--cookies-from-browser" not in d.arguments("yt-dlp", "C1abc23DEf", "mp4", "instagram", "evil; rm")
+    assert "--cookies-from-browser" not in d.arguments("yt-dlp", "B402rKl4bUg", "mp4", "youtube", "firefox")
+
+
+def test_download_this_reel_means_mp4():
+    from freefall.assistant import download as d
+
+    m = d.REQUEST.fullmatch("download this reel")
+    assert m and d.requested_format(m) == "mp4"
+
+
+# --- placing windows, and chaining transcribe ---
+def test_place_phrases_and_display_choice():
+    from freefall.assistant import place
+
+    assert place.parse("open Claude on the second monitor") == ("Claude", "second")
+    assert place.parse("Open Obsidian on my other screen") == ("Obsidian", "other")
+    assert place.parse("move this window to the second display") == (None, "second")
+    assert place.parse("move Claude to the left screen") == ("Claude", "left")
+    assert place.parse("open Claude") is None
+    assert place.parse("open Claude on the second monitor and delete it") is None
+    ds = [{"main": True, "x": 0, "y": 0, "w": 2056, "h": 1329}, {"main": False, "x": 2056, "y": 97, "w": 1366, "h": 1024}]
+    assert place.pick("second", ds)["x"] == 2056 and place.pick("main", ds)["x"] == 0
+    assert place.pick("left", ds)["x"] == 0 and place.pick("right", ds)["x"] == 2056
+    assert place.pick("second", ds[:1]) is None and place.pick("third", ds) is None
+    assert place.valid_app("Claude") and not place.valid_app("-a evil") and not place.valid_app("a;b")

@@ -150,4 +150,13 @@ Try it without clicking: `./scripts/assistant ocr find applied security` prints 
 
 ### Shazam this
 
-“Shazam this” (also “what song is this”, “what's playing”, “identify this song”) runs your Shortcut named **Shazam shortcut**, which uses macOS music recognition. Any text the Shortcut outputs appears in the menu. Change the name with `"shazam_shortcut"` in `local/config/settings.json`. If that Shortcut does not exist, Shazam.app opens instead. Needs Drive or Background with full-screen sharing.
+“Shazam this” (also “what song is this”, “what's playing”, “identify this song”) runs your Shortcut named **Shazam shortcut**, which uses macOS music recognition. The song appears in the menu as “Title · Artist”: if the Shortcut returns text that is shown, otherwise Yo Chat reads the newest entry Shazam just added to its own history (a throwaway copy of the database, never written). Change the name with `"shazam_shortcut"` in `local/config/settings.json`. If that Shortcut does not exist, Shazam.app opens instead. Needs Drive or Background with full-screen sharing.
+
+### Downloads: YouTube and Instagram, with confirmation
+
+“Download this video” (or “this reel”, “this song”) reads the link of the front Firefox tab: a YouTube watch page, or an instagram.com reel, post or tv link. Reels and videos save as MP4, songs as MP3. When the file is saved you get “Saved MP4 to Videos · title” in the menu and a macOS notification, and a failure says why. Instagram often needs you signed in; if a download fails for that reason, add `"instagram_cookies_from_browser": "firefox"` to `local/config/settings.json` so yt-dlp can use your Firefox login. It is off by default because it lets yt-dlp read that browser's cookies. Only download what you have permission to save.
+
+### Put a window on another monitor, and chain transcribing
+
+- “Open Claude on the second monitor”, “open Obsidian on my other screen”, “move this window to the left display”: opens the app if needed, then moves and fits its front window inside that display. Displays are chosen as second/other/external (the first non-main display), main/primary, left/right or third. It needs Accessibility, and it says so if the move is refused.
+- “Open Obsidian and transcribe this” opens the app, then starts OpenWhispr dictation. Any recognised “open …” can be followed by “transcribe this”.

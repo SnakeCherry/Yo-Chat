@@ -1647,3 +1647,9 @@ def test_click_by_text_in_a_table(router):
     table = SimpleNamespace(truncated=False, elements={5: {"role": "AXLink", "title": "Applied Security"}})
     intent, route, _ = asyncio.run(router.route("click applied security", table=table))
     assert (intent.kind, intent.text, route) == ("element", "5", "Native")
+
+
+def test_open_app_then_transcribe_is_one_native_sequence(router):
+    intent, route, _ = asyncio.run(router.route("open Obsidian and transcribe this"))
+    assert route == "Native" and intent.kind == "sequence"
+    assert [s.kind for s in intent.steps] == ["open", "press"] and intent.steps[0].text == "Obsidian"

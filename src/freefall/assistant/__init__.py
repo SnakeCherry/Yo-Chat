@@ -339,6 +339,17 @@ class Router:
                 return instant.Intent("open", text=dest)
         return None
 
+    def step(self, part):
+        """One clause of a chained request: a recognised shortcut, or starting dictation."""
+        if TRANSCRIBE.fullmatch(part):
+            return instant.Intent("press", keys=dictation_keys())
+        known = self.shortcut(self.expand(part))
+        if known:
+            return known
+        # Any other "open <name>" is the generic app opener, as when it is said on its own.
+        generic = instant.match(part, platform="macos", app=None)
+        return generic if generic and generic.kind == "open" else None
+
     def voice_action(self, request):
         if m := re.fullmatch(r"pause(?: the (?:music|video))?(?:,\s*(?:and )?|\s+and )(.+)", request, re.I):
             volume = self.expand(m[1])
@@ -377,7 +388,7 @@ class Router:
             return None
         parts = self.vocab.join.split(request)
         if 2 <= len(parts) <= 4 and all(p.strip() for p in parts):
-            steps = tuple(self.shortcut(self.expand(part.strip())) for part in parts)
+            steps = tuple(self.step(part.strip()) for part in parts)
             if all(steps):
                 return instant.Intent("sequence", steps=steps)
         return None
@@ -410,7 +421,7 @@ class Router:
             # Only local, fully resolved steps may run in a chain. No partial execution.
             parts = self.vocab.join.split(request)
             if 2 <= len(parts) <= 4 and all(part.strip() for part in parts):
-                steps = tuple(self.shortcut(self.expand(part.strip())) for part in parts)
+                steps = tuple(self.step(part.strip()) for part in parts)
                 if all(steps):
                     action = instant.Intent("sequence", steps=steps)
         if contextual and not action:
