@@ -125,6 +125,9 @@ class Choices:
             await s.start("search YouTube for " + value, user=True)
         elif kind == "MP3" and action == kind:
             await s.start("download this song", user=True)
+        elif kind == "Rebuild" and action == kind:
+            from . import rebuild
+            await rebuild.run(s)
         elif kind == "Open" and action == kind:
             await s.start("open " + value, user=True)
         elif kind == "Switch task" and action in ("Switch task", "Do next"):

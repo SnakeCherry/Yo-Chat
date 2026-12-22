@@ -21,13 +21,16 @@ import Foundation
 import Vision
 import AppKit
 
-guard CommandLine.arguments.count == 2, let data = FileManager.default.contents(atPath: CommandLine.arguments[1]),
+guard CommandLine.arguments.count == 2 || CommandLine.arguments.count == 4, let data = FileManager.default.contents(atPath: CommandLine.arguments[1]),
       let rep = NSBitmapImageRep(data: data), let image = rep.cgImage else { fputs("no image\n", stderr); exit(2) }
 let request = VNRecognizeTextRequest()
 request.recognitionLevel = .accurate
 request.usesLanguageCorrection = false
 try VNImageRequestHandler(cgImage: image).perform([request])
-let screen = NSScreen.screens.first?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+var screen = NSScreen.screens.first?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+if CommandLine.arguments.count == 4, let w = Double(CommandLine.arguments[2]), let h = Double(CommandLine.arguments[3]), w > 0, h > 0 {
+    screen = CGRect(x: 0, y: 0, width: w, height: h)
+}
 var lines: [[String: Any]] = []
 for observation in request.results ?? [] {
     guard let candidate = observation.topCandidates(1).first else { continue }
@@ -69,19 +72,32 @@ def binary():
     return exe
 
 
-def read_screen():
-    """{"screen": [w, h], "lines": [{"line", "words": [{"t","x","y","w","h"}]}]} for the main display."""
+def read_region(rect=None):
+    """Recognised text for the main display, or for rect=(x, y, w, h) in global points (any display).
+    Region results carry data["origin"] so matches() reports global coordinates."""
     exe = binary()
     folder = ROOT / "cache/tmp"
     folder.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(suffix=".png", dir=folder)
     os.close(fd)
     try:
-        subprocess.run(["/usr/sbin/screencapture", "-x", "-m", "-t", "png", name], check=True, timeout=10)
-        done = subprocess.run([str(exe), name], capture_output=True, text=True, timeout=20, check=True)
-        return json.loads(done.stdout)
+        if rect:
+            x, y, w, h = (int(v) for v in rect)
+            subprocess.run(["/usr/sbin/screencapture", "-x", "-R", f"{x},{y},{w},{h}", "-t", "png", name], check=True, timeout=10)
+            args = [str(exe), name, str(w), str(h)]
+        else:
+            subprocess.run(["/usr/sbin/screencapture", "-x", "-m", "-t", "png", name], check=True, timeout=10)
+            args = [str(exe), name]
+        done = subprocess.run(args, capture_output=True, text=True, timeout=20, check=True)
+        data = json.loads(done.stdout)
+        data["origin"] = (x, y) if rect else (0, 0)
+        return data
     finally:
         Path(name).unlink(missing_ok=True)
+
+
+def read_screen():
+    return read_region(None)
 
 
 def norm(text):
@@ -103,7 +119,8 @@ def matches(data, phrase):
             boxes = [w for _, w in words[i:i + len(want)]]
             x0, y0 = min(b["x"] for b in boxes), min(b["y"] for b in boxes)
             x1, y1 = max(b["x"] + b["w"] for b in boxes), max(b["y"] + b["h"] for b in boxes)
-            found.append((1 if len(names) == len(want) else 2, round((x0 + x1) / 2), round((y0 + y1) / 2), entry["line"]))
+            ox, oy = data.get("origin", (0, 0))
+            found.append((1 if len(names) == len(want) else 2, round((x0 + x1) / 2 + ox), round((y0 + y1) / 2 + oy), entry["line"]))
     best = min((t for t, *_ in found), default=None)
     return [m for m in found if m[0] == best]
 

@@ -23,7 +23,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import assistant, draw, instant
-from ..assistant import context as desktop, control, download, login, ocr, place, shadow100, shazam, wake
+from ..assistant import context as desktop, control, download, login, mpvcontrol, ocr, place, rebuild, shadow100, shazam, wake
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
@@ -1411,6 +1411,14 @@ class Session:
                         return
                     await self.assistant_notice("Music paused" if self.music_paused else "Music resumed")
                     return
+                if (not (self.music_process and self.music_process.poll() is None)
+                        and (mode or self.mode) in ("drive", "background") and not self.target_app
+                        and not self.guard_tripped() and (mpv := mpvcontrol.COMMAND.fullmatch(text.strip()))):
+                    outcome = await asyncio.to_thread(mpvcontrol.apply, mpv[1])
+                    if outcome:
+                        router.record("Native", action="mpv_" + outcome.replace(" ", "_"))
+                        await self.assistant_notice("Music " + outcome)
+                        return
                 pending = self.youtube_until > time.monotonic()
                 self.youtube_until = 0.0
                 if match := download.REQUEST.fullmatch(text):
@@ -1429,7 +1437,11 @@ class Session:
                         and login.configured(assistant.ROOT) and not (getattr(self, "login_job", None) and not self.login_job.done())):
                     router.record("Native", action="blackboard_login")
                     self.login_job = self.side_job(login.job(self, assistant.ROOT))
-                if place.parse(text) and login.allowed(self):
+                if rebuild.REQUEST.fullmatch(text.strip()) and login.allowed(self) and rebuild.script():
+                    router.record("Native", action="rebuild_offer")
+                    await self.choices.offer("Rebuild", "Rebuild Yo Chat? It quits and reopens in about a minute.", "rebuild", router)
+                    return
+                if place.plan(router, text) and login.allowed(self):
                     router.record("Native", action="place_window")
                     self.side_job(place.job(self, router, text))
                     return
@@ -1910,6 +1922,7 @@ class Session:
                 )
                 if why in ("video_ambiguous","window_ambiguous"):
                     status = "clarify"
+                failure_code = re.sub(r"[^a-z_]", "", why.split(":")[0].casefold())[:40] or "unknown"
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
                 await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
             else:
@@ -1940,7 +1953,7 @@ class Session:
                 router.record(route, outcome=status, action=intent.kind,
                               verified=bool(status=="done" and intent.operation and self.mode in ("drive","background")
                                             and b and getattr(b.executor,"verified_control",False)),
-                              reason=None if status == "done" else "dispatch_incomplete")
+                              reason=None if status == "done" else (locals().get("failure_code") or "dispatch_incomplete"))
                 if b:
                     router.timings(route, b.timings)
                 if status == "done" and self.mode in ("drive", "background") and b and b.timings and b.timings[-1].dispatched_t:

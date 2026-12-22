@@ -306,6 +306,18 @@ def main(args):
             data = ocr.read_screen()
             for tier, x, y, line in ocr.matches(data, " ".join(words)):
                 print(f"{x},{y}  ({'whole line' if tier == 1 else 'inside a line'})  {line[:70]}")
+        case ["login", "probe"]:
+            from . import login, ocr
+            print("Switch to Firefox on a sign-in page now.")
+            for n in range(6, 0, -1):
+                print(f"  reading in {n}", end="\r", flush=True)
+                time.sleep(1)
+            rect = login.Mac().front_bounds()
+            if not rect:
+                raise SystemExit("Firefox is not in front")
+            print("Firefox window:", rect)
+            for entry in ocr.read_region(rect)["lines"]:
+                print("  ", entry["line"])
         case ["login", "calibrate"]:
             from . import login
             login.calibrate(ROOT)

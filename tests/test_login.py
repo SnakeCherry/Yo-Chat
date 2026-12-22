@@ -35,6 +35,10 @@ class Fake:
     def front(self):
         return ("Firefox", self.titles.pop(0) if len(self.titles) > 1 else self.titles[0])
 
+    def front_bounds(self): return [0, 0, 2056, 1329]
+    def main_frame(self): return [0, 0, 2056, 1329]
+    def find(self, text): raise AssertionError("the fast path must not read the screen")
+
     def click(self, x, y): self.log.append(("click", x, y))
     def type(self, text): self.log.append(("type", len(text)))
     def press(self, key): self.log.append(("press", key))
@@ -242,3 +246,90 @@ def test_place_phrases_and_display_choice():
     assert place.pick("left", ds)["x"] == 0 and place.pick("right", ds)["x"] == 2056
     assert place.pick("second", ds[:1]) is None and place.pick("third", ds) is None
     assert place.valid_app("Claude") and not place.valid_app("-a evil") and not place.valid_app("a;b")
+
+
+def test_rebuild_phrases_and_script_found():
+    from freefall.assistant import rebuild
+
+    for phrase in ("rebuild", "Rebuild yourself", "rebuild Yo Chat.", "please rebuild the app"):
+        assert rebuild.REQUEST.fullmatch(phrase), phrase
+    for phrase in ("rebuild the database", "rebuild this and open claude", "build"):
+        assert not rebuild.REQUEST.fullmatch(phrase), phrase
+    assert rebuild.script() is not None
+
+
+# --- Firefox somewhere else: find the targets by their words ---
+class Scripted:
+    """Pages advance on every click and on Return, like the real sign-in."""
+    PAGES = [
+        {"pick an account", "fkfz62@durham.ac.uk"}, {"enter password"}, {"use my outlook mobile app right now"},
+        {"verify your identity", "verification code"}, {"enter code"},
+    ]
+
+    def __init__(self, bounds=(2056, 97, 1366, 1024), missing=()):
+        self.i, self.log, self.bounds, self.missing = 0, [], list(bounds), set(missing)
+
+    def front(self): return ("Firefox", "Sign in to your account" if self.i < 5 else "Blackboard Learn")
+    def front_bounds(self): return self.bounds
+    def main_frame(self): return [0, 0, 2056, 1329]
+
+    def find(self, text):
+        page = self.PAGES[self.i] if self.i < 5 else set()
+        return [2100 + len(text), 300 + self.i] if text in page and text not in self.missing else None
+
+    def click(self, x, y): self.log.append(("click", x, y)); self.i += 1
+    def type(self, text): self.log.append(("type", len(text)))
+    def press(self, key):
+        self.log.append(("press", key))
+        if key == "return" and self.i in (1, 4): self.i += 1
+
+
+def go_text(mac):
+    return login.run(CFG, mac=mac, sleep=lambda s: None, password=lambda c: "pw", code=lambda c: "123456",
+                     say=lambda *a, **k: None)
+
+
+def test_second_monitor_uses_text_and_clicks_where_it_found_it():
+    mac = Scripted()
+    assert go_text(mac) is True
+    kinds = [e[0] for e in mac.log]
+    assert kinds == ["click", "type", "press", "click", "click", "type", "press"]
+    assert all(e[1] >= 2056 for e in mac.log if e[0] == "click")  # on the second display
+
+
+def test_text_path_stops_instead_of_guessing_when_a_page_never_shows():
+    with pytest.raises(login.LoginStop, match="password page"):
+        go_text(Scripted(missing={"enter password"}))
+    mac = Scripted(missing={"enter code"})
+    with pytest.raises(login.LoginStop, match="code page"):
+        go_text(mac)
+    assert ("type", 6) not in mac.log
+
+
+def test_window_in_the_calibrated_place_takes_the_fast_path():
+    assert login.same_place([0, 0, 2056, 1329], [0, 0, 2056, 1329])
+    assert login.same_place([3, 0, 2056, 1329], [0, 0, 2056, 1329])
+    assert not login.same_place([2056, 97, 1366, 1024], [0, 0, 2056, 1329])
+    assert not login.same_place(None, [0, 0, 2056, 1329])
+
+
+# --- pausing the mpv.app that plays local songs ---
+def test_mpv_pause_and_resume_by_signal():
+    import signal
+    from freefall.assistant import mpvcontrol as m
+
+    sent = []
+    state = {}
+
+    def kill(pid, sig): sent.append((pid, sig)); state[pid] = sig == signal.SIGSTOP
+
+    args = dict(list_pids=lambda: [11, 12], stopped=lambda p: state.get(p, False), kill=kill)
+    assert m.apply("pause", **args) == "paused" and sent == [(11, signal.SIGSTOP), (12, signal.SIGSTOP)]
+    assert m.apply("pause", **args) == "already paused"
+    sent.clear()
+    assert m.apply("play", **args) == "resumed" and {s for _, s in sent} == {signal.SIGCONT}
+    assert m.apply("resume", **args) is None          # nothing stopped: fall through
+    assert m.apply("pause", list_pids=lambda: [], stopped=lambda p: False, kill=kill) is None  # no mpv: fall through
+    for phrase in ("pause", "Pause the music.", "resume", "play", "continue playback", "unpause it"):
+        assert m.COMMAND.fullmatch(phrase), phrase
+    assert not m.COMMAND.fullmatch("pause the video and email it")
