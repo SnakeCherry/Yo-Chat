@@ -14,6 +14,48 @@ REQUEST = re.compile(
     r"(?:take|snap|capture) (?:(?:a|another|one more|my) )?(?:photo|picture|pic|selfie)(?: of me)?(?: (?:with|in|on) photo ?booth)?[.!?]*",
     re.I,
 )
+OTHER = r"(?:play|pause|resume|open|search|shazam|download|skip)\b.+"
+JOIN = r"(?:,? (?:and then|and|then)|,) "
+
+
+def split(text):
+    """“Take a photo and play X” (either order) → the other command, to run alongside the photo. Else None."""
+    text = text.strip().rstrip(".!?")
+    if REQUEST.fullmatch(text):  # “open Photo Booth and take a photo” is one request
+        return None
+    for first in (True, False):
+        for found in re.finditer(JOIN, text, re.I):
+            left, right = text[: found.start()], text[found.end():]
+            photo, other = (left, right) if first else (right, left)
+            if REQUEST.fullmatch(photo) and re.fullmatch(OTHER, other, re.I):
+                return other
+    return None
+
+
+# How speech recognition tends to write “Photo Booth”. Only rewritten straight after open, close or quit.
+MISHEARD = re.compile(
+    r"\b(open(?: up)?|close|quit|exit)( the)? (?:photo|foto)[ -]?(?:booth|boots?|both|books?|boo|bud|gram)\b", re.I)
+CLOSE = re.compile(r"(?:please )?(?:close|quit|exit)(?: the)? Photo Booth(?: app)?[.!?]*", re.I)
+
+
+def heard(text):
+    return MISHEARD.sub(lambda m: f"{m[1]} Photo Booth", text)
+
+
+async def close(s):
+    """Quit Photo Booth if it is running. Nothing is lost: pictures are saved as they are taken."""
+    proc = await asyncio.create_subprocess_exec(
+        "/usr/bin/osascript", "-e", 'if application "Photo Booth" is running then tell application "Photo Booth" to quit',
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        await asyncio.wait_for(proc.wait(), 10)
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+    await s.assistant_notice("Photo Booth closed" if proc.returncode == 0 else "Could not close Photo Booth")
+
+
 PICTURES = Path.home() / "Pictures/Photo Booth Library/Pictures"
 SCRIPT = """
 tell application "Photo Booth" to activate

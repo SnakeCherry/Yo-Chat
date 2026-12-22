@@ -1441,13 +1441,21 @@ class Session:
                     router.record("Native", action="rebuild_offer")
                     await self.choices.offer("Rebuild", "Rebuild Yo Chat? It quits and reopens in about a minute.", "rebuild", router)
                     return
-                if photobooth.REQUEST.fullmatch(text.strip()) and login.allowed(self):
+                text = photobooth.heard(text)
+                if photobooth.CLOSE.fullmatch(text.strip()) and login.allowed(self):
+                    router.record("Native", action="close_photo_booth")
+                    self.side_job(photobooth.close(self))
+                    return
+                also = photobooth.split(text)  # “take a photo and play …”: both, side by side
+                if (also or photobooth.REQUEST.fullmatch(text.strip())) and login.allowed(self):
                     if getattr(self, "photo_job", None) and not self.photo_job.done():
                         await self.assistant_notice("Already taking a photo")
                     else:
                         router.record("Native", action="photo")
                         self.photo_job = self.side_job(photobooth.job(self))
-                    return
+                    if not also:
+                        return
+                    text = also  # carries on below as if it had been said on its own
                 if place.plan(router, text) and login.allowed(self):
                     router.record("Native", action="place_window")
                     self.side_job(place.job(self, router, text))

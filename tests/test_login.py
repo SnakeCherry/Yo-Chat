@@ -391,3 +391,26 @@ def test_every_sign_in_phrase_can_match_its_own_line():
     for phrase in login.DEFAULTS["texts"].values():
         words = [{"t": t, "x": i * 10, "y": 0, "w": 8, "h": 8} for i, t in enumerate(phrase.split())]
         assert ocr.matches({"lines": [{"line": phrase, "words": words}]}, phrase), phrase
+
+
+def test_take_a_photo_alongside_another_command():
+    from freefall.assistant import photobooth as p
+
+    assert p.split("Take a photo and play The Cure.") == "play The Cure"
+    assert p.split("take a photo, then play The Cure") == "play The Cure"
+    assert p.split("play The Cure and take a selfie") == "play The Cure"
+    assert p.split("open Photo Booth and take a photo and play Lovesong") == "play Lovesong"
+    for phrase in ("take a photo", "open Photo Booth and take a photo", "take a photo and send it",
+                   "play Simon and Garfunkel"):
+        assert p.split(phrase) is None, phrase
+
+
+def test_close_photo_booth_and_its_mishearings():
+    from freefall.assistant import photobooth as p
+
+    for phrase in ("close photo booth", "Close photogram.", "quit the photo boot", "close photobooth app"):
+        assert p.CLOSE.fullmatch(p.heard(phrase)), phrase
+    assert p.heard("open photogram and take a photo") == "open Photo Booth and take a photo"
+    assert p.heard("play photograph") == "play photograph"
+    for phrase in ("close this window", "close photos", "close photoshop"):
+        assert not p.CLOSE.fullmatch(p.heard(phrase)), phrase
