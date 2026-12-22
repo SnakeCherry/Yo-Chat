@@ -111,7 +111,7 @@ def matches(data, phrase):
     if not want:
         return found
     for entry in data["lines"]:
-        words = [(n, w) for w in entry["words"] for n in norm(w["t"])]
+        words = [(n, w) for w in entry["words"] for n in norm(w["t"]) if n not in locate.FILLER]
         names = [n for n, _ in words]
         for i in range(len(names) - len(want) + 1):
             if names[i:i + len(want)] != want:

@@ -23,7 +23,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import assistant, draw, instant
-from ..assistant import context as desktop, control, download, login, mpvcontrol, ocr, place, rebuild, shadow100, shazam, wake
+from ..assistant import context as desktop, control, download, login, mpvcontrol, ocr, photobooth, place, rebuild, shadow100, shazam, wake
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
@@ -1440,6 +1440,13 @@ class Session:
                 if rebuild.REQUEST.fullmatch(text.strip()) and login.allowed(self) and rebuild.script():
                     router.record("Native", action="rebuild_offer")
                     await self.choices.offer("Rebuild", "Rebuild Yo Chat? It quits and reopens in about a minute.", "rebuild", router)
+                    return
+                if photobooth.REQUEST.fullmatch(text.strip()) and login.allowed(self):
+                    if getattr(self, "photo_job", None) and not self.photo_job.done():
+                        await self.assistant_notice("Already taking a photo")
+                    else:
+                        router.record("Native", action="photo")
+                        self.photo_job = self.side_job(photobooth.job(self))
                     return
                 if place.plan(router, text) and login.allowed(self):
                     router.record("Native", action="place_window")

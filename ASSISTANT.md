@@ -176,3 +176,7 @@ If the front Firefox window is where it was calibrated (by default the main disp
 ### Pausing songs played in mpv.app
 
 When your songs open in `mpv.app` (the usual macOS default player for them), “pause” stops that mpv process and “resume” or “play” continues it, whichever window is in front. mpv.app has no Pause button the window-based pause could press, and no control socket. The window may look unresponsive while it is paused; that is normal. If no mpv is running, “pause” falls back to the old behaviour (a Pause button in the front media app or browser).
+
+### Take a photo
+
+“Take a photo” (or “take a picture”, “take a selfie”, “open Photo Booth and take a photo”) opens Photo Booth if needed, presses its Take Photo menu item and waits through the countdown. It says “Photo saved” only when a new picture appears in the Photo Booth library. “Open Photo Booth” on its own just opens it. Needs Drive or Background with full-screen sharing, Accessibility, and macOS may ask to let Yo Chat control System Events the first time. Anyone within earshot can say it in hands-free mode.

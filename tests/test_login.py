@@ -37,7 +37,9 @@ class Fake:
 
     def front_bounds(self): return [0, 0, 2056, 1329]
     def main_frame(self): return [0, 0, 2056, 1329]
-    def find(self, text): raise AssertionError("the fast path must not read the screen")
+    def find(self, text):  # the password page appears once the account has been clicked
+        clicked = any(e[0] == "click" for e in self.log)
+        return [5, 5] if clicked == (text == "enter password") or text == login.DEFAULTS["texts"]["account"] else None
 
     def click(self, x, y): self.log.append(("click", x, y))
     def type(self, text): self.log.append(("type", len(text)))
@@ -55,7 +57,7 @@ def test_signed_in_does_nothing():
 
 
 def test_full_sequence_then_success():
-    mac = Fake(["Sign in to your account"] * 4 + ["Blackboard Learn"])
+    mac = Fake(["Sign in to your account"] * 6 + ["Blackboard Learn"])
     assert go(mac) is True
     assert [e[0] for e in mac.log] == ["click", "type", "press", "click", "type", "press"]
 
@@ -298,7 +300,7 @@ def test_second_monitor_uses_text_and_clicks_where_it_found_it():
 
 
 def test_text_path_stops_instead_of_guessing_when_a_page_never_shows():
-    with pytest.raises(login.LoginStop, match="password page"):
+    with pytest.raises(login.LoginStop, match="did not type your password"):
         go_text(Scripted(missing={"enter password"}))
     mac = Scripted(missing={"enter code"})
     with pytest.raises(login.LoginStop, match="code page"):
@@ -333,3 +335,59 @@ def test_mpv_pause_and_resume_by_signal():
     for phrase in ("pause", "Pause the music.", "resume", "play", "continue playback", "unpause it"):
         assert m.COMMAND.fullmatch(phrase), phrase
     assert not m.COMMAND.fullmatch("pause the video and email it")
+
+
+def test_take_a_photo_phrases():
+    from freefall.assistant import photobooth as p
+
+    for phrase in ("take a photo", "Take a photo.", "take a picture of me", "take a selfie", "snap a photo",
+                   "open Photo Booth and take a photo", "open photobooth then take a picture"):
+        assert p.REQUEST.fullmatch(phrase), phrase
+    for phrase in ("open photo booth", "take a screenshot", "take a photo and send it", "take note"):
+        assert not p.REQUEST.fullmatch(phrase), phrase
+
+
+def test_password_is_never_typed_if_the_account_click_does_nothing():
+    class Stuck(Fake):
+        def find(self, text):
+            return None if text == "enter password" else [5, 5]
+
+    mac, said = Stuck(["Sign in to your account"]), []
+    with pytest.raises(login.LoginStop, match="did not type your password"):
+        login.run(CFG, mac=mac, sleep=lambda s: None, password=lambda c: "pw", code=lambda c: "123456",
+                  say=said.append)
+    assert [e[0] for e in mac.log] == ["click", "click"]  # fixed position, then the name read off the page
+
+
+def test_maximised_window_on_the_main_display_counts_as_in_place():
+    main = [0, 0, 2056, 1329]
+    assert login.in_place([0, 39, 2056, 1199], None, main)          # below the menu bar, above the Dock
+    assert not login.in_place([2056, 97, 1366, 1024], None, main)   # second monitor
+    assert not login.in_place([0, 39, 1000, 1199], None, main)      # half width
+
+
+def test_account_is_clicked_once_the_page_has_drawn():
+    class Slow(Fake):
+        reads = 0
+        def front_bounds(self): return [2056, 97, 1366, 1024]  # elsewhere, so the text path
+        def find(self, text):
+            self.reads += 1
+            if self.reads < 6:
+                return None  # nothing drawn yet
+            clicked = any(e[0] == "click" for e in self.log)
+            if text in ("pick an account", login.DEFAULTS["texts"]["account"]):
+                return None if clicked else [7, 8]
+            return [9, 9] if clicked else None
+
+    mac = Slow(["Sign in to your account"])
+    with pytest.raises(login.LoginStop):
+        go(mac)
+    assert mac.log[0] == ("click", 7, 8)
+
+
+def test_every_sign_in_phrase_can_match_its_own_line():
+    from freefall.assistant import ocr
+
+    for phrase in login.DEFAULTS["texts"].values():
+        words = [{"t": t, "x": i * 10, "y": 0, "w": 8, "h": 8} for i, t in enumerate(phrase.split())]
+        assert ocr.matches({"lines": [{"line": phrase, "words": words}]}, phrase), phrase
