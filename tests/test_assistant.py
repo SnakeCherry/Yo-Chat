@@ -1646,7 +1646,14 @@ def test_spark_disconnect_interrupts_read_and_recovers(router, monkeypatch):
     asyncio.run(asyncio.wait_for(go(), 3))
 
 
-def test_transcribe_routes_natively_to_dictation_hotkey(router):
+@pytest.fixture
+def configured_dictation(monkeypatch, tmp_path):
+    config = tmp_path / "dictation.env"
+    config.write_text("DICTATION_KEY=fn+f5\n")
+    monkeypatch.setattr(assistant, "OPENWHISPR_ENV", config)
+
+
+def test_transcribe_routes_natively_to_dictation_hotkey(router, configured_dictation):
     intent, route, _ = asyncio.run(router.route("transcribe this"))
     assert (intent.kind, route) == ("press", "Native") and intent.keys[-1].startswith("f")
 
@@ -1657,7 +1664,7 @@ def test_click_by_text_in_a_table(router):
     assert (intent.kind, intent.text, route) == ("element", "5", "Native")
 
 
-def test_open_app_then_transcribe_is_one_native_sequence(router):
+def test_open_app_then_transcribe_is_one_native_sequence(router, configured_dictation):
     intent, route, _ = asyncio.run(router.route("open Obsidian and transcribe this"))
     assert route == "Native" and intent.kind == "sequence"
     assert [s.kind for s in intent.steps] == ["open", "press"] and intent.steps[0].text == "Obsidian"
@@ -1708,3 +1715,19 @@ def test_place_plan_chains_clauses(router):
         ("place", "reels", "second"), ("place", "tiktok", "main")]
     assert place.plan(router, "open Blackboard") is None
     assert place.plan(router, "open reels on the second monitor and delete everything") is None
+
+def test_local_dictation_after_open(router, monkeypatch, tmp_path):
+    monkeypatch.setattr(assistant, "OPENWHISPR_ENV", tmp_path / "missing")
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+
+    async def go():
+        async with client("drive", provider="openai-compatible:holo4-27b", decider="local") as (ws, s):
+            s.health = SimpleNamespace(ready=lambda key: False)
+            await s.start("open Safari and transcribe this", user=True)
+            commands = (await until(ws, "computer.commands"))["cmds"]
+            assert [c["line"] for c in commands] == ['open "Safari"']
+            await ack(ws, commands[0])
+            await until(ws, "live.transcript", role="agent", text=assistant.DICTATION_HINT)
+            assert await s.job
+
+    asyncio.run(asyncio.wait_for(go(), 5))

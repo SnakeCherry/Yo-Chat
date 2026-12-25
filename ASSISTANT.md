@@ -139,7 +139,7 @@ One-time setup: `security add-generic-password -s yochat-durham -a fkfz62 -w` (p
 
 ### Transcribe, and press things by name
 
-- “Transcribe this” (also “start dictation”, “dictate”) sends OpenWhispr's own dictation hotkey, read from its settings (currently Fn+F5, tap mode). It keeps listening until you press the hotkey or OpenWhispr's button again. While it runs, hands-free listening can hear what you dictate, so use push-to-talk for commands.
+- Say “type” followed by your text to dictate with local Whisper. “Transcribe this” shows that instruction unless you have configured an OpenWhispr hotkey, in which case it sends the shortcut.
 - “Click applied security”, “open the applied security module” or “select grades” look the name up in the shared app's accessibility table with no model: first the whole name, then every word you said appearing in one name. One match is pressed. Several different names produce a short list to choose from. Several things with the same name, or a page too large for the table, go to the screen model as before.
 
 ### Clicking text on screen (OCR fallback)
@@ -159,7 +159,7 @@ Try it without clicking: `./scripts/assistant ocr find applied security` prints 
 ### Put a window on another monitor, and chain transcribing
 
 - “Open Claude on the second monitor”, “open Obsidian on my other screen”, “move this window to the left display”: opens the app if needed, then moves and fits its front window inside that display. Displays are chosen as second/other/external (the first non-main display), main/primary, left/right or third. It needs Accessibility, and it says so if the move is refused.
-- “Open Obsidian and transcribe this” opens the app, then starts OpenWhispr dictation. Any recognised “open …” can be followed by “transcribe this”.
+- “Open Obsidian and transcribe this” opens the app, then shows the local dictation prompt or sends your configured OpenWhispr shortcut. Any recognised “open …” can be followed by “transcribe this”.
 
 Placing works for anything you can “open”: apps (“open Claude on the second monitor”), your saved sites (“open reels on the second monitor”, “open TikTok on the other screen”) and folders (“open the music folder on the left display”). A site opens in a new Firefox window so only that site moves. “Open Blackboard on the second monitor” signs in first, where the fixed click positions are valid, then moves the window. You can chain up to four clauses in one breath: “open Blackboard and open reels on the second monitor” opens Blackboard (and signs in), then opens Reels in a new window on the second display. At least one clause must name a display; anything else in the chain that is not an “open …” goes to the screen model instead.
 

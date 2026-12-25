@@ -104,10 +104,10 @@ def test_exact_beats_partial_and_unsafe_requests_fall_through():
     assert locate.find("click security", table((1, "AXLink", "Security"), truncated=True)) is None
 
 
-def test_transcribe_presses_openwhispr_hotkey(monkeypatch):
+def test_transcribe_without_openwhispr(monkeypatch, tmp_path):
     from freefall import assistant
-    monkeypatch.setattr(assistant, "OPENWHISPR_ENV", __import__("pathlib").Path("/nonexistent"))
-    assert assistant.dictation_keys() == ("fn", "f5")
+    monkeypatch.setattr(assistant, "OPENWHISPR_ENV", tmp_path / "missing")
+    assert assistant.dictation_keys() is None
     for phrase in ("transcribe this", "Transcribe", "start dictation", "dictate", "please transcribe that."):
         assert assistant.TRANSCRIBE.fullmatch(phrase), phrase
     assert not assistant.TRANSCRIBE.fullmatch("transcribe this video and email it")

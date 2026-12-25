@@ -1971,7 +1971,9 @@ class Session:
                         and b.timings
                         and b.timings[-1].dispatched_t,
                     )
-                if status == "done" and intent.operation and self.mode in ("drive", "background"):
+                if status == "done" and intent.kind == "sequence" and intent.text == assistant.DICTATION_HINT:
+                    await self.assistant_notice(assistant.DICTATION_HINT)
+                elif status == "done" and intent.operation and self.mode in ("drive", "background"):
                     await self.assistant_notice(("Done · " if b and getattr(b.executor,"verified_control",False) else "Requested · ") + ("YouTube playback" if intent.operation=="play"
                                                               else router.target(intent) or intent.operation))
                 elif status == "done" and self.mode in ("drive", "background") and intent.kind == "press":
