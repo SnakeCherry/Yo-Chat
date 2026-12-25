@@ -9,7 +9,7 @@
   <a href="VOICE_COMMANDS.md">Customise commands</a>
 </p>
 
-**Yo Chat** is a voice assistant for Apple silicon Macs. Hold the talk keys or say “Yo Chat” to open apps, dictate text and control your Mac. Speech recognition and everyday commands run locally. You can use them without OpenWhispr, a DGX Spark or an API key.
+**Yo Chat** is a voice assistant for Apple silicon Macs. Hold the talk keys or say “Yo Chat” to open apps, dictate text and control your Mac. Speech recognition and everyday commands run locally. Out of the box, it can be pretty basic, so customise it to fit your wishes.
 
 ## Quick start
 
@@ -21,15 +21,13 @@ cd Yo-Chat
 ./scripts/install.sh --open
 ```
 
-To try the photo feature before it reaches `main`, run `git switch feat/take-a-photo` after `cd Yo-Chat` and before the install command.
-
 The installer sets up Python, downloads and verifies the models, builds whisper.cpp and opens `local/YoChat.app`. Keep the checkout in place. The app uses the models and virtual environment from this folder.
 
 1. Grant Microphone access for voice input. Follow the macOS prompts for Accessibility and Screen Recording.
 2. Choose **Dry Run** to preview commands or **Drive** to let Yo Chat act on your Mac.
 3. Hold **Control-Space**, say **“Open Safari”**, then release. If macOS reserves that shortcut for switching input sources, try **Control-Shift-Space**.
 
-For voice activation, turn on **Hands-free** in the menu bar and say **“Yo Chat, open the browser.”** Change the wake phrase and follow-up window in **Settings → Voice**.
+For voice activation, turn on **Hands-free** in the menu bar (or press Crtl + Option + H) and say **“Yo Chat, open the browser.”** Change the wake phrase and follow-up window in **Settings → Voice**.
 
 ## Voice commands
 
@@ -60,7 +58,7 @@ When **Say yes or no** appears, you can answer for up to 10 seconds without hold
 
 ## Optional Spark planning
 
-Fresh installs start with Spark disabled. Yo Chat checks local shortcuts first and can use Qwen3-4B on your Mac to interpret paraphrases. Tasks such as “Work out why this window is stuck” require a configured Spark planner, which receives the request and screen context. If it’s unavailable, Yo Chat shows “Unable to figure that out right now” and keeps local commands available.
+It also has the ability to connect with a DGX Spark if you have one. This is for the use cases which are more complicated. Tasks such as “Work out why this window is stuck” require a configured Spark planner, which receives the request and screen context. If it is not connected, then Yo Chat just says "Unable to figure that out right now".
 
 See the [Spark setup instructions](ASSISTANT.md#manage-from-the-freefall-folder) and [hands-free guide](ASSISTANT.md#hands-free).
 
