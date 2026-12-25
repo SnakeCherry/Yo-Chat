@@ -523,8 +523,8 @@ public final class ClientSession {
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
     }
 
-    public func handsFree(_ enabled: Bool, token: String, seconds: Int = 15, phrase: String = "Yo Chat", switchingToTalk: Bool = false) {
-        send("assistant.handsfree", ["enabled": enabled ? "yes" : "no", "token": token,
+    public func handsFree(_ enabled: Bool, token: String, seconds: Int = 15, phrase: String = "Yo Chat", switchingToTalk: Bool = false, clear: Bool = false) {
+        send("assistant.handsfree", ["enabled": enabled ? "yes" : "no", "token": token, "clear": clear ? "yes" : "no",
                                      "seconds": String(seconds), "phrase": phrase,
                                      "switchingToTalk": switchingToTalk ? "yes" : "no"])
     }
@@ -887,6 +887,12 @@ public final class ClientSession {
                     self?.send("assistant.video.reply", ["id": token, "video": video])
                 }
             }
+        case "assistant.social.timer":
+            guard brainVerified, !stopped,
+                  let data = try? env.payload([String: String].self), let site = data["site"],
+                  ["Reels", "TikTok"].contains(site),
+                  let x = data["x"].flatMap(Int.init), let y = data["y"].flatMap(Int.init) else { return }
+            DispatchQueue.main.async { SocialCountdown.shared.start(site, at: CGPoint(x: x, y: y)) }
         case "assistant.caption":
             if let data = try? env.payload([String: String].self), let text = data["heard"] {
                 let preview = data["preview"] == "yes"

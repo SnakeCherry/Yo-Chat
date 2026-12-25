@@ -144,7 +144,7 @@ One-time setup: `security add-generic-password -s yochat-durham -a fkfz62 -w` (p
 
 ### Clicking text on screen (OCR fallback)
 
-If “click applied security” finds nothing in the accessibility table, Yo Chat reads the main display with Apple's built-in text recognition (no language model, about one second) and clicks the centre of the phrase. It acts only when the phrase appears exactly once, or once as a whole label. If it appears several times you get “appears 3 times, say more of the name”. It never clicks from OCR text containing words like delete, pay, send, submit, confirm, sign out or password, and it ignores compound requests. Anything it cannot place goes to the screen model as before. Needs Drive or Background with full-screen sharing. The screenshot is a private temp file, deleted straight after reading.
+If “click applied security” finds nothing in the accessibility table, Yo Chat reads the main display with Apple's built-in text recognition (no language model, about one second) and clicks the centre of the phrase. If the phrase appears once it is clicked. If it appears several times, each one gets a numbered badge and you are asked which: say “1”, “two” or “the third one”, or “cancel”. The badges stay for 30 seconds, at most eight of them. Any other command drops the question and runs as usual. The screen is read again before clicking, so if the page has moved nothing is clicked. If the badges cannot be drawn (drawing turned off, for example) it asks you to say more of the name. It never clicks from OCR text containing words like delete, pay, send, submit, confirm, sign out or password, and it ignores compound requests. Anything it cannot place goes to the screen model as before. Needs Drive or Background with full-screen sharing. The screenshot is a private temp file, deleted straight after reading.
 
 Try it without clicking: `./scripts/assistant ocr find applied security` prints where the phrase is on the main display. The first run compiles a small Swift helper into `local/runtime/ocr-find`. Only the main display is searched.
 
@@ -176,3 +176,25 @@ If the front Firefox window is where it was calibrated (by default the main disp
 ### Pausing songs played in mpv.app
 
 When your songs open in `mpv.app` (the usual macOS default player for them), “pause” stops that mpv process and “resume” or “play” continues it, whichever window is in front. mpv.app has no Pause button the window-based pause could press, and no control socket. The window may look unresponsive while it is paused; that is normal. If no mpv is running, “pause” falls back to the old behaviour (a Pause button in the front media app or browser).
+
+### Take a photo
+
+“Take a photo” (or “take a picture”, “take a selfie”, “open Photo Booth and take a photo”) opens Photo Booth if needed, presses its Take Photo menu item and waits through the countdown. It says “Photo saved” only when a new picture appears in the Photo Booth library. “Open Photo Booth” on its own just opens it. “Close Photo Booth” quits it straight away. Common mishearings such as “photogram” or “photo boot” count after “open”, “close” or “quit”. It can be combined with a command starting “play”, “pause”, “open”, “search”, “shazam”, “download” or “skip”, in either order (“take a photo and play The Cure”); both run at once. Needs Drive or Background with full-screen sharing, Accessibility, and macOS may ask to let Yo Chat control System Events the first time. Anyone within earshot can say it in hands-free mode.
+
+### Hearing “Yo Chat”
+
+The wake spotter listens to the microphone both as it is and turned up, so a quiet or distant “Yo Chat” still counts. Saying it as two clear words, with a short pause before the command, helps most in a noisy room.
+
+### Pause, minimise and a fresh start
+
+“Pause” presses the Pause button, including a full-screen YouTube video’s, without a safety-gate question. “Minimise” on a full-screen window leaves full screen first; “minimise the video” only leaves full screen. The hands-free shortcut (Ctrl+Option+H), in either direction, also cancels the current task and any waiting question and clears the “Paused” state. Music and downloads carry on.
+
+### Answered without any model
+
+“Make it louder/quieter”, “turn it up a bit”, “unmute”, “full screen”, “minimise”, “maximise”, “copy this”, “select all”, “what time is it”, “what’s the date”, “what’s the battery”, “turn Wi-Fi on/off”, “dark mode”, “light mode” and “set a timer for 5 minutes”. Timers are lost if Yo Chat quits.
+
+### Looping songs
+
+An MP3 started with “play …” repeats until you say “stop the music”. Shuffle and other file types play once.
+
+“Close DaVinci Resolve” quits it (it has no window close button YoChat can press). Resolve still asks about unsaved work.

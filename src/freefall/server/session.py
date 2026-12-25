@@ -23,7 +23,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import assistant, draw, instant
-from ..assistant import context as desktop, control, download, login, mpvcontrol, ocr, place, rebuild, shadow100, shazam, wake
+from ..assistant import context as desktop, control, download, login, mpvcontrol, ocr, photobooth, place, quick, rebuild, shadow100, shazam, wake
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
@@ -306,6 +306,7 @@ class Session:
         # started the brain (Hub.is_owner, public #958). Only the owner may
         # loosen the brain's own settings; others can only tighten them.
         self.choices = control.Choices(self)
+        self.picks = ocr.Picks(self)
         self.handsfree = wake.HandsFree(self)
         self.replies = wake.ReplyListener(self)
         self.owner = False
@@ -866,6 +867,10 @@ class Session:
             raise ValueError("invalid event data")
         match event["type"]:
             case "assistant.handsfree":
+                if d.get("clear") == "yes":  # the hands-free shortcut: a fresh start in either direction
+                    await self.stop(False, keep_media=True)
+                    await self.label("Ready")
+                    await self.publish_tasks()
                 if d.get("enabled") == "yes":
                     await self.handsfree.enable(d.get("token"), d.get("seconds", "15"), d.get("phrase", "Yo Chat"))
                 elif self.handsfree.token == d.get("token"):
@@ -1285,10 +1290,12 @@ class Session:
         self.stop_music()
         channel, child = socket.socketpair()
         channel.setblocking(False)
+        # One MP3 asked for by name repeats until stopped. A shuffle has to move on.
+        loop = ["--loop-file=inf"] if file.suffix.lower() == ".mp3" and not playlist else []
         try:
             self.music_process = subprocess.Popen(
                 [str(player), "--no-config", "--no-terminal", "--no-video", "--audio-display=no",
-                 "--load-scripts=no", "--no-ytdl", f"--input-ipc-client=fd://{child.fileno()}", "--", str(file)],
+                 "--load-scripts=no", "--no-ytdl", *loop, f"--input-ipc-client=fd://{child.fileno()}", "--", str(file)],
                 pass_fds=(child.fileno(),), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
         except OSError:
@@ -1311,6 +1318,8 @@ class Session:
         router = assistant.current(self.cfg, self.platform) if user and key is None and provider is None else None
         if router:
             text = router.strip(text)
+            if await self.picks.reply(text):  # "1" after "click X" found several
+                return
             if self.owner and not routines.match(self.routines, text):
                 text = router.vocab.translate(text, router)
             if is_stop(text):
@@ -1441,6 +1450,26 @@ class Session:
                     router.record("Native", action="rebuild_offer")
                     await self.choices.offer("Rebuild", "Rebuild Yo Chat? It quits and reopens in about a minute.", "rebuild", router)
                     return
+                text = quick.rewrite(photobooth.heard(text))
+                if text == "full screen this" and desktop.browser(self.state.get("frontmost_bundle")):
+                    text = quick.video_fullscreen(text, login.Mac().front()[1])
+                if login.allowed(self) and await quick.handle(self, text):
+                    router.record("Native", action="quick")
+                    return
+                if photobooth.CLOSE.fullmatch(text.strip()) and login.allowed(self):
+                    router.record("Native", action="close_photo_booth")
+                    self.side_job(photobooth.close(self))
+                    return
+                also = photobooth.split(text)  # “take a photo and play …”: both, side by side
+                if (also or photobooth.REQUEST.fullmatch(text.strip())) and login.allowed(self):
+                    if getattr(self, "photo_job", None) and not self.photo_job.done():
+                        await self.assistant_notice("Already taking a photo")
+                    else:
+                        router.record("Native", action="photo")
+                        self.photo_job = self.side_job(photobooth.job(self))
+                    if not also:
+                        return
+                    text = also  # carries on below as if it had been said on its own
                 if place.plan(router, text) and login.allowed(self):
                     router.record("Native", action="place_window")
                     self.side_job(place.job(self, router, text))
@@ -1572,6 +1601,13 @@ class Session:
                             if song.is_symlink() or not song.is_file():
                                 await self.assistant_notice("Song unavailable · check your music folder")
                                 return
+                    # Sign in however Blackboard was asked for, including as one step of a longer request.
+                    if any(login.opens_blackboard(step) for step in intent.steps or (intent,)) and login.allowed(self):
+                        if intent.kind == "sequence":
+                            intent = instant.Intent("sequence", steps=login.blackboard_last(intent.steps))
+                        if login.configured(assistant.ROOT) and not (getattr(self, "login_job", None) and not self.login_job.done()):
+                            router.record("Native", action="blackboard_login")
+                            self.login_job = self.side_job(login.job(self, assistant.ROOT))
                     target = router.target(intent)
                     verb = {"window": "Running", "media": "Running", "edit": "Running", "browser": "Running", "pause_media": "Pausing", "close_window": "Closing", "close_claude": "Closing",
                             "press": "Adjusting", "song": "Playing", "sequence": "Running"}.get(intent.kind, "Opening")
@@ -2139,6 +2175,11 @@ class Session:
         finally:
             self.acting, self.acting_owner = False, None
 
+    async def draw_lines(self, lines):
+        """Draw or erase on the Mac's overlay without a model. One result line per input line."""
+        await self.fresh()
+        return list(await self.brain(model=NoModel()).raw(lines))
+
     async def live_act(self, lines):
         """Live tool `act`: the same path as MCP act (safety gate, modes).
 
@@ -2211,21 +2252,25 @@ class Session:
         task.add_done_callback(jobs.discard)
         return task
 
-    async def stop(self, notify=True):
+    async def stop(self, notify=True, keep_media=False):
+        """Cancel everything in progress. keep_media leaves music and downloads running."""
         self.stopping = True
         self.last_adjustment = None
         self.replies.close()
         self.browser_history.actions.clear()
         self.youtube_until = 0.0
-        self.stop_music()
+        if not keep_media:
+            self.stop_music()
         try:
-            for download_task in self.downloads.values():
+            for download_task in () if keep_media else self.downloads.values():
                 download_task.cancel()
             # Closing a dead socket must never interrupt cancellation.
             with suppress(Exception):
                 await self.handsfree.disable()
             with suppress(Exception):
                 await self.choices.stop()
+            with suppress(Exception):
+                await self.picks.clear()
             cancelled = []
             tools = []
             self.drop_audio()
@@ -2242,8 +2287,9 @@ class Session:
             # Cancel all before waiting so the planner cannot send another
             # command while the speech recognizer closes, and a Live batch
             # has let go of the turn before the next request is accepted.
-            cancelled.extend(self.downloads.values())
-            self.downloads.clear()
+            if not keep_media:
+                cancelled.extend(self.downloads.values())
+                self.downloads.clear()
             for side in list(self.__dict__.get("side_jobs", ())):
                 side.cancel()
                 cancelled.append(side)

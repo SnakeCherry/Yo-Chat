@@ -16,6 +16,8 @@ import threading
 import time
 from pathlib import Path
 
+from ..act.quartz import OUR_TAG
+
 CONFIG = "config/login.json"
 KEYS = {"return": 36, "tab": 48, "escape": 53}
 
@@ -114,6 +116,19 @@ class Mac:
                 return owner, w["kCGWindowName"]
         return owner, ""
 
+    def title_of(self, owner="firefox"):
+        """Title of that app's frontmost window, even when another app is on top of it."""
+        for w in self.q.CGWindowListCopyWindowInfo(
+            self.q.kCGWindowListOptionOnScreenOnly | self.q.kCGWindowListExcludeDesktopElements, 0
+        ) or []:
+            if (w.get("kCGWindowLayer") == 0 and w.get("kCGWindowName")
+                    and str(w.get("kCGWindowOwnerName", "")).casefold().startswith(owner)):
+                return w["kCGWindowName"]
+        return ""
+
+    def activate(self, owner="firefox"):
+        subprocess.run(["/usr/bin/open", "-a", owner.title()], check=False, timeout=10)
+
     def _firefox_windows(self, owner):
         windows = self.q.CGWindowListCopyWindowInfo(
             self.q.kCGWindowListOptionOnScreenOnly | self.q.kCGWindowListExcludeDesktopElements, 0
@@ -152,6 +167,18 @@ class Mac:
         found = ocr.matches(ocr.read_region(rect), phrase)
         return [found[0][1], found[0][2]] if found else None
 
+    def see(self, *phrases):
+        """One read of the middle of the front window, where the sign-in box sits, for several phrases at once."""
+        rect = self.front_bounds()
+        if not rect:
+            return [None] * len(phrases)
+        from . import ocr
+
+        x, y, w, h = rect
+        data = ocr.read_region((x + w // 4, y + h // 4, w // 2, h // 2))
+        found = [ocr.matches(data, phrase) for phrase in phrases]
+        return [[f[0][1], f[0][2]] if f else None for f in found]
+
     def mouse(self):
         p = self.q.CGEventGetLocation(self.q.CGEventCreate(None))
         return [round(p.x), round(p.y)]
@@ -160,6 +187,10 @@ class Mac:
         q = self.q
         for kind in (q.kCGEventMouseMoved, q.kCGEventLeftMouseDown, q.kCGEventLeftMouseUp):
             event = q.CGEventCreateMouseEvent(None, kind, (x, y), q.kCGMouseButtonLeft)
+            if kind != q.kCGEventMouseMoved:
+                q.CGEventSetIntegerValueField(event, q.kCGMouseEventClickState, 1)
+            # Marked as ours: an untagged click reads as the user taking over, which pauses Yo Chat.
+            q.CGEventSetIntegerValueField(event, q.kCGEventSourceUserData, OUR_TAG)
             q.CGEventPost(q.kCGHIDEventTap, event)
             time.sleep(0.05)
 
@@ -215,6 +246,18 @@ def same_place(a, b):
     return bool(a and b and all(abs(x - y) <= TOLERANCE for x, y in zip(a, b)))
 
 
+def in_place(where, saved, main):
+    """With a saved window, it must match. Without one, any window filling most of the main display counts:
+    the menu bar and Dock mean it is never exactly the size of the screen."""
+    if saved:
+        return same_place(where, saved)
+    if not where or not main:
+        return False
+    x, y, w, h = where
+    mx, my, mw, mh = main
+    return abs(x - mx) <= TOLERANCE and 0 <= y - my <= 60 and w >= mw * 0.95 and h >= mh * 0.85
+
+
 def run(cfg, mac=None, sleep=time.sleep, password=keychain_password, code=twofa_code, say=print):
     """Returns True if it signed in, False if there was nothing to do. Raises LoginStop otherwise."""
     mac = mac or Mac()
@@ -222,17 +265,26 @@ def run(cfg, mac=None, sleep=time.sleep, password=keychain_password, code=twofa_
     if not getattr(mac, "can_read_titles", lambda: True)():
         raise LoginStop("This process lacks Screen Recording permission, so it cannot read window titles. "
                         "Run it from YoChat (voice), or allow your terminal in Privacy & Security.")
-    sleep(delays["page"])
     # Firefox may still be redirecting to Microsoft, so give the sign-in page a few seconds to appear.
-    for _ in range(int(delays.get("wait_for_signin", 10))):
+    covered = False  # the sign-in page is open, but a recorder or another app is on top of it
+    for _ in range(int(delays.get("wait_for_signin", 10)) * 5):
         if signed_out(mac, cfg):
             break
-        sleep(1)
+        title = getattr(mac, "title_of", lambda owner: "")(cfg["browser"])
+        covered = bool(re.search(cfg["signin_title"], title, re.I))
+        if covered:
+            say(f"Bringing Firefox in front of {mac.front()[0]}")
+            mac.activate(cfg["browser"])
+        sleep(0.2)
     else:
+        if covered:
+            raise LoginStop(f"The sign-in page is open, but {mac.front()[0]} stays in front, so I did not type.")
+        seen = getattr(mac, "title_of", lambda owner: "")(cfg["browser"])
+        say(f"Gave up waiting: in front {mac.front()[0]}, Firefox shows “{seen[:60]}”")
         say("No sign-in needed")
         return False
     where = mac.front_bounds()
-    if same_place(where, cfg.get("window") or mac.main_frame()):
+    if in_place(where, cfg.get("window"), mac.main_frame()):
         for needed in ("account", "no_app"):
             if needed not in cfg["clicks"]:
                 raise LoginStop("Run ./scripts/assistant login calibrate first")
@@ -240,31 +292,88 @@ def run(cfg, mac=None, sleep=time.sleep, password=keychain_password, code=twofa_
     else:
         say("Firefox is not where it was calibrated, so reading the page")
         run_by_text(cfg, mac, sleep, password, code, say)
-    sleep(delays["after_code"])
+    end, away = time.monotonic() + delays["after_code"], 0
+    while time.monotonic() < end and away < 3:
+        away = 0 if signed_out(mac, cfg) or not mac.front()[1] else away + 1
+        sleep(0.2)
     if signed_out(mac, cfg):
         raise LoginStop("Still on the sign-in page. I did not retry.")
     say("Signed in")
     return True
 
 
+def look(mac, *phrases):
+    see = getattr(mac, "see", None)
+    return see(*phrases) if see else [mac.find(phrase) for phrase in phrases]
+
+
+def wait_for(cfg, mac, sleep, text, seconds):
+    """Check the page until the words are on it. No fixed pause: each screen read is itself the interval.
+    Returns their position, or None after about `seconds`."""
+    for _ in range(max(1, int(seconds / 0.5))):
+        require_signin_page(mac, cfg)
+        if pos := look(mac, text)[0]:
+            return pos
+        sleep(0.05)
+    return None
+
+
+def choose_account(cfg, mac, sleep, say, fixed=None):
+    """Fixed position first, then the position read off the page. The password is typed only once the
+    password page is actually showing, because a lost click would otherwise send it nowhere useful."""
+    t = cfg["texts"]
+    for _ in range(int(cfg["delays"].get("find", 14) / 0.5)):  # the title appears before the page has drawn
+        require_signin_page(mac, cfg)
+        password_page, account_list = look(mac, t["password"], t["pick"])
+        if password_page:
+            return
+        if account_list:
+            break
+        sleep(0.05)
+    else:
+        raise LoginStop("The sign-in page showed neither the account list nor a password box")
+    say("Choosing account")
+    if fixed:
+        mac.click(*fixed)
+        if wait_for(cfg, mac, sleep, t["password"], 3):
+            return
+        say("First click missed, clicking the account name")
+    if pos := wait_for(cfg, mac, sleep, t["account"], 3):
+        mac.click(*pos)
+        if wait_for(cfg, mac, sleep, t["password"], 6):
+            return
+    raise LoginStop("Clicking your account did nothing, so I did not type your password. "
+                    "Check that Yo Chat is allowed under Accessibility.")
+
+
+def until_shown(cfg, mac, sleep, phrase, limit, say):
+    """Carry on the moment the next page shows `phrase`. `limit` is the old fixed pause, so this is never
+    a longer wait, and a phrase that is never recognised just behaves as the pause did."""
+    end = time.monotonic() + limit
+    while time.monotonic() < end:  # no title check here: it can blink between pages, and nothing is sent
+        if look(mac, phrase)[0]:
+            return
+        sleep(0.05)
+    if limit:
+        say(f"Waited the full pause, did not read “{phrase}”")
+
+
 def run_fixed(cfg, mac, sleep, password, code, say):
     delays, clicks = cfg["delays"], cfg["clicks"]
-    say("Choosing account")
-    mac.click(*clicks["account"])
-    sleep(delays["page"])
+    choose_account(cfg, mac, sleep, say, clicks["account"])
     require_signin_page(mac, cfg)
     say("Entering password")
     mac.type(password(cfg))
     mac.press("return")
-    sleep(delays["page"] + 1)
+    until_shown(cfg, mac, sleep, cfg["texts"]["no_app"], delays["page"] + 1, say)
     require_signin_page(mac, cfg)
     say("Choosing another way to verify")
     mac.click(*clicks["no_app"])
-    sleep(delays["after_click"])
+    until_shown(cfg, mac, sleep, cfg["texts"]["method" if "method" in clicks else "code"], delays["after_click"], say)
     if "method" in clicks:
         require_signin_page(mac, cfg)
         mac.click(*clicks["method"])
-        sleep(delays["after_click"])
+        until_shown(cfg, mac, sleep, cfg["texts"]["code"], delays["after_click"], say)
     require_signin_page(mac, cfg)
     say("Entering 2FA code")
     mac.type(code(cfg))
@@ -276,22 +385,8 @@ def run_by_text(cfg, mac, sleep, password, code, say):
     each page to appear instead of using fixed delays, and clicks nothing it cannot read."""
     t, limit = cfg["texts"], cfg["delays"].get("find", 14)
 
-    def wait_for(text, seconds=limit):
-        for _ in range(max(1, int(seconds / 0.5))):
-            require_signin_page(mac, cfg)
-            if pos := mac.find(text):
-                return pos
-            sleep(0.5)
-        return None
-
-    if mac.find(t["pick"]):
-        say("Choosing account")
-        pos = wait_for(t["account"], 5)
-        if not pos:
-            raise LoginStop(f"Could not find “{t['account']}” on the page")
-        mac.click(*pos)
-    if not wait_for(t["password"]):
-        raise LoginStop(f"Did not reach the password page (looked for “{t['password']}”)")
+    choose_account(cfg, mac, sleep, say)
+    require_signin_page(mac, cfg)
     say("Entering password")
     mac.type(password(cfg))
     mac.press("return")
@@ -348,6 +443,15 @@ def calibrate(root, mac=None, ask=input, say=print, sleep=time.sleep, seconds=8)
 OPEN_BLACKBOARD = re.compile(r"(?:please )?open (?:the )?black[\s-]*board[.!?]*", re.I)
 
 
+def opens_blackboard(step):
+    return step.kind == "open" and "blackboard." in str(step.text).casefold()
+
+
+def blackboard_last(steps):
+    """Put Blackboard after anything else being opened, so its sign-in page is the tab in front."""
+    return tuple(sorted(steps, key=opens_blackboard))
+
+
 def configured(root):
     return bool(load(root)["clicks"].get("account")) and bool(load(root)["clicks"].get("no_app"))
 
@@ -357,6 +461,17 @@ def allowed(s):
     return (s.owner and not s.local and not s.target_app and not s.private_capture
             and s.mode in ("drive", "background") and (s.mode != "drive" or s.consent)
             and not s.stopping and not s.guard_tripped())
+
+
+def record(root, message):
+    """Which step the sign-in reached, in local/logs/login.log. Step names only."""
+    try:
+        path = Path(root) / "logs/login.log"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as out:
+            out.write(f"{time.strftime('%m-%d %H:%M:%S')} {message}\n")
+    except OSError:
+        pass
 
 
 async def job(s, root):
@@ -372,14 +487,21 @@ async def job(s, root):
             time.sleep(min(0.25, max(0.0, end - time.monotonic())))
 
     messages = []
+
+    def say(message, **_):
+        messages.append(message)
+        record(root, message)
+
     try:
-        await asyncio.to_thread(run, load(root), sleep=sleep, say=messages.append)
+        await asyncio.to_thread(run, load(root), sleep=sleep, say=say)
     except asyncio.CancelledError:
         cancelled.set()
         raise
     except LoginStop as why:
+        record(root, f"Stopped: {why}")
         return await notice(str(why))
-    except Exception:
+    except Exception as why:
+        record(root, f"Failed: {type(why).__name__}")
         return await notice("Sign-in helper failed. See ./scripts/assistant login run")
     if messages and messages[-1] in ("Signed in", "No sign-in needed"):
         await notice("Blackboard: " + messages[-1].lower())

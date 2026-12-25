@@ -32,7 +32,7 @@ def router(monkeypatch, tmp_path):
         ("Chat, open ChatGPT", "ChatGPT"),
         ("Yo chat, open GPT.", "ChatGPT"),
         ("Chat, open Blackboard", "https://blackboard.durham.ac.uk/"),
-        ("Yo Chat, open Reels.", "https://www.instagram.com/"),
+        ("Yo Chat, open Reels.", "https://www.instagram.com/reels/"),
         ("open TikTok", "https://www.tiktok.com/"),
         ("Open Tik Tok!", "https://www.tiktok.com/"),
         ("Chat, open tick tock", "https://www.tiktok.com/"),
@@ -1673,7 +1673,7 @@ def test_open_app_then_transcribe_is_one_native_sequence(router, configured_dict
 def test_place_resolves_apps_sites_and_folders(router, tmp_path):
     from freefall.assistant import place
 
-    assert place.resolve(router, "reels") == ("url", "https://www.instagram.com/")
+    assert place.resolve(router, "reels") == ("url", "https://www.instagram.com/reels/")
     assert place.resolve(router, "tiktok") == ("url", "https://www.tiktok.com/")
     assert place.resolve(router, "blackboard") == ("url", "https://blackboard.durham.ac.uk/")
     assert place.resolve(router, "claude") == ("app", "Claude")

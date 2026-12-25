@@ -193,8 +193,10 @@ extension Executor {
           desired = play
           trigger = pause
         case "full":
-          desired = ["exit full screen (f)", "exit fullscreen (f)"]
-          trigger = ["full screen (f)", "fullscreen (f)"]
+          desired = ["exit full screen (f)", "exit fullscreen (f)", "exit full screen keyboard shortcut f",
+                     "exit fullscreen keyboard shortcut f"]
+          trigger = ["full screen (f)", "fullscreen (f)", "full screen keyboard shortcut f",
+                     "fullscreen keyboard shortcut f"]
         case "skip":
           trigger = ["skip ad", "skip ads", "skip"]
           desired = []

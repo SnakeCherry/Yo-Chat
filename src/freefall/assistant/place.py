@@ -28,12 +28,22 @@ on run argv
   delay ((item 6 of argv) as real)
   tell application "System Events"
     if procName is "" then set procName to name of first process whose frontmost is true
+    repeat 40 times
+      if exists process procName then exit repeat
+      delay 0.25
+    end repeat
     tell process procName
       repeat 40 times
         if (count of windows) > 0 then exit repeat
         delay 0.25
       end repeat
       if (count of windows) is 0 then error "no window"
+      try
+        if value of attribute "AXFullScreen" of window 1 then
+          set value of attribute "AXFullScreen" of window 1 to false
+          delay 0.8
+        end if
+      end try
       set {w, h} to size of window 1
       if w > dw - 80 then set w to dw - 80
       if h > dh - 100 then set h to dh - 100
@@ -106,6 +116,15 @@ def resolve(router, phrase):
     return ("app", text) if valid_app(text) else None
 
 
+TIMED = {"https://www.instagram.com/reels/": "Reels", "https://www.tiktok.com/": "TikTok"}
+
+
+async def start_timer(s, dest, target):
+    """The app owns the Reels/TikTok countdown; say which display it belongs on."""
+    if dest and dest[0] == "url" and (site := TIMED.get(dest[1])):
+        await s.emit("assistant.social.timer", site=site, x=str(target["x"]), y=str(target["y"]))
+
+
 def launch(dest):
     """Open the destination so that it is the front window. Returns the delay to let a new window appear."""
     kind, value = dest
@@ -119,7 +138,7 @@ def launch(dest):
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         else:
             subprocess.run(["/usr/bin/open", "-a", "Firefox", value], check=True, timeout=15, capture_output=True)
-        return "", 1.6
+        return "firefox", 1.6
     subprocess.run(["/usr/bin/open", value], check=True, timeout=15, capture_output=True)
     return "", 1.0
 
@@ -182,6 +201,8 @@ async def open_step(s, router, phrase):
         await s.assistant_notice(f"I can open apps, saved sites and folders, and “{phrase}” is none of those.")
         return False
     await asyncio.to_thread(plain_open, dest)
+    if (shown := pick("main", await asyncio.to_thread(displays))) is not None:
+        await start_timer(s, dest, shown)
     if is_blackboard(router, dest):
         await login.job(s, ROOT)  # finishes here, where its click positions are valid, before anything else moves
     return True
@@ -206,6 +227,7 @@ async def place_step(s, router, phrase, which):
         dest = None
     await s.assistant_notice(f"Putting {name} on the {which} display…")
     await asyncio.to_thread(place, dest, target)
+    await start_timer(s, dest, target)
     await s.assistant_notice(f"{name.capitalize()} is on the {which} display")
     return True
 
@@ -222,4 +244,5 @@ async def job(s, router, request):
     except asyncio.CancelledError:
         raise
     except Exception as why:
+        login.record(ROOT, "Placing failed: " + str(why)[:200])
         await s.assistant_notice("Could not do that: " + str(why)[:100] + " · placing needs Accessibility")

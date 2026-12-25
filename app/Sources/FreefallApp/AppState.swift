@@ -1092,8 +1092,13 @@ final class AppState: ObservableObject {
     }
 
     // MARK: - Local hands-free
-    func setHandsFree(_ on: Bool, switchingToTalk: Bool = false) {
+    /// `clear` (the keyboard shortcut) also drops a stuck task, prompt or "Paused" state.
+    func setHandsFree(_ on: Bool, switchingToTalk: Bool = false, clear: Bool = false) {
         endReply()
+        if clear {
+            pendingText.removeAll()
+            session?.resumeInput()
+        }
         if !on {
             guard let token = wakeToken else { return }
             wakeToken = nil
@@ -1108,7 +1113,7 @@ final class AppState: ObservableObject {
             wakeSpeaking = false
             for (center, observer) in wakeObservers { center.removeObserver(observer) }
             wakeObservers.removeAll()
-            session?.handsFree(false, token: token, switchingToTalk: switchingToTalk)
+            session?.handsFree(false, token: token, switchingToTalk: switchingToTalk, clear: clear)
             speechChanged()
             return
         }
@@ -1148,7 +1153,8 @@ final class AppState: ObservableObject {
         }
         wakeObservers.append((workspace, observer))
         session.resumeInput()
-        session.handsFree(true, token: token, seconds: assistantPrefs.seconds, phrase: assistantPrefs.phrase)
+        session.handsFree(true, token: token, seconds: assistantPrefs.seconds, phrase: assistantPrefs.phrase,
+                          clear: clear)
     }
 
     func updateHandsFree(_ data: [String: String]) {

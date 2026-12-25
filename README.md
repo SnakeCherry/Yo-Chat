@@ -1,63 +1,71 @@
 <p align="center">
-  <img src="assets/yo-chat.svg" width="100%" alt="LostMe · Yo Chat — Your very own Jarvis">
+  <img src="assets/yo-chat.svg" width="100%" alt="LostMe · Yo Chat">
 </p>
 
 <p align="center">
-  <a href="#quick-start"><strong>Quick start</strong></a> &nbsp; · &nbsp;
-  <a href="https://github.com/SnakeCherry/Yo-Chat/tree/main">Assistant source</a> &nbsp; · &nbsp;
-  <a href="https://github.com/SnakeCherry/Yo-Chat/blob/main/ASSISTANT.md">User guide</a> &nbsp; · &nbsp;
-  <a href="LICENSE">MIT license</a>
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#voice-commands">Voice commands</a> ·
+  <a href="ASSISTANT.md">User guide</a> ·
+  <a href="VOICE_COMMANDS.md">Customise commands</a>
 </p>
 
-**Yo Chat** is my very own JARVIS. I shout Yo Chat + instruction, and it does it for me. It's optimised for Apple Silicon Macs, and speech recognition and local commands run offline.
-
-> **“Yo Chat, open the browser.”**<br>
-> Firefox opens, or Safari on a fresh install without Firefox.<br>
-> **“Open Gmail.”**<br>
-> Your inbox opens in the browser.<br>
-> **Yo Chat, play "The Cure"**<br>
-> Olivia Rodrigo starts playing
-
-
-## How it works
-
-| What you say | What handles it | Where it runs |
-| --- | --- | --- |
-| “Open DaVinci.” | A saved nickname launches DaVinci Resolve. | macOS |
-| “Pull up GPT.” | Qwen3-4B can match a paraphrase to a registered app. | Mac · Metal |
-| “Click the Settings button.” | Freefall checks for a unique accessible button in the shared app. If needed, Holo4 examines the screen. | Mac or Spark |
-| “Work out why this window is stuck.” | Holo4 plans a sequence of actions using screen context. | DGX Spark |
-
-It goes macOS -> Qwen (small) -> Qwen (large on Spark), depending on how complicated the instruction is. The aim is to optimise the initial layer so much that very few instructions use the Spark since it is slower.
+**Yo Chat** is a voice assistant for Apple silicon Macs. Hold the talk keys or say “Yo Chat” to open apps, dictate text and control your Mac. Speech recognition and everyday commands run locally. You can use them without OpenWhispr, a DGX Spark or an API key.
 
 ## Quick start
 
-The assistant is a **source preview** on `main`. The upstream Freefall release has a different feature set.
-
-Use an Apple silicon Mac with macOS 14 or later, Swift 6 Command Line Tools (`xcode-select --install`) and [uv](https://docs.astral.sh/uv/). Allow several GB for the models and build files. The first install needs internet access. You don’t need OpenWhispr, Spark, an API key or a separate Python or CMake installation.
+You’ll need macOS 14 or later, Swift 6 Command Line Tools (`xcode-select --install`) and [uv](https://docs.astral.sh/uv/). Allow several GB of disk space and an internet connection for the first install.
 
 ```sh
-git clone --branch main https://github.com/SnakeCherry/Yo-Chat.git
+git clone https://github.com/SnakeCherry/Yo-Chat.git
 cd Yo-Chat
 ./scripts/install.sh --open
 ```
 
-The installer downloads and verifies the models, builds whisper.cpp and creates `local/YoChat.app`. Keep the checkout in place because the app uses its virtual environment and models. Grant microphone access for voice input and follow the macOS prompts for Accessibility and Screen Recording. Try **Control-Space** and say **“Open Safari”**. Say **“Type hello world”** to dictate into a focused text field.
+To try the photo feature before it reaches `main`, run `git switch feat/take-a-photo` after `cd Yo-Chat` and before the install command.
 
-Fresh installs run locally. For optional visual planning, follow the [Spark setup notes](ASSISTANT.md#manage-from-the-freefall-folder). Apps you ask Yo Chat to open must be installed. Web services require internet access. Start in **Dry Run** to see what the assistant would do. Choose **Drive** when you want it to control the foreground app.
+The installer sets up Python, downloads and verifies the models, builds whisper.cpp and opens `local/YoChat.app`. Keep the checkout in place. The app uses the models and virtual environment from this folder.
 
-## Teach it your vocabulary
+1. Grant Microphone access for voice input. Follow the macOS prompts for Accessibility and Screen Recording.
+2. Choose **Dry Run** to preview commands or **Drive** to let Yo Chat act on your Mac.
+3. Hold **Control-Space**, say **“Open Safari”**, then release. If macOS reserves that shortcut for switching input sources, try **Control-Shift-Space**.
 
-See the [everyday command examples and JSON guide](VOICE_COMMANDS.md). Open **Settings → Voice → Open command vocabulary** to customise phrases on your Mac.
+For voice activation, turn on **Hands-free** in the menu bar and say **“Yo Chat, open the browser.”** Change the wake phrase and follow-up window in **Settings → Voice**.
 
-Say **“Chat, when I say uni, I mean Blackboard”** and choose **Save** in the menu. Next time, say **“open uni.”** You can also edit `local/config/aliases.json` directly. The [example configuration](https://github.com/SnakeCherry/Yo-Chat/blob/main/scripts/assistant-defaults/aliases.json) includes app nicknames, folders and websites.
+## Voice commands
 
-When a prompt says **Say yes or no**, say **yes**, **yeah**, **yep**, **sure** or **go ahead** to approve the displayed action. Say **no**, **nah**, **nope** or **cancel** to decline. Use the phrase on its own. Outside a prompt, **cancel** still stops the current task. With microphone permission, Yo Chat listens locally for up to 10 seconds, even when hands-free is off. You can answer without the wake phrase or talk keys. The menu bar shows **Mic · Yes or no**. Anyone nearby can answer. Disable **Settings → Voice → Listen for confirmation replies** to use the buttons, talk keys or your usual hands-free window instead. For a task switch, **yes** interrupts the current task and **no** keeps it running. Choose **Do next** in the app to queue instead.
+| Say | What to expect |
+| --- | --- |
+| “Open Notes” | Opens the built-in Notes app. |
+| “Show my downloads” | Opens your Downloads folder in Finder. |
+| “Type hello world” | Types into the focused text field using local Whisper. |
+| “Turn the volume down” | Lowers the system volume. |
+| “Open the browser” | Opens Firefox if detected at setup, otherwise Safari. |
+| “Open Gmail” | Opens Gmail in a browser. You need internet access and may need to sign in. |
+| “Click the Settings button” | Looks for a matching accessible control or visible text. The result depends on what’s on screen. |
+| “Take a photo” | Uses Photo Booth and its countdown. Allow camera access when prompted. |
 
-In **Settings → Voice**, choose “Yo Chat” or “Hey Chat”, change the follow-up window or select apps that turn off hands-free listening. Anyone within earshot can trigger a voice command. Use push-to-talk for sensitive work.
+**Other examples need something on your Mac.** “Pull up GPT” and “Open DaVinci” use included nicknames for ChatGPT and DaVinci Resolve. Install the corresponding app first. “Play The Cure” needs a matching track in your music folder or a song alias pointing to an existing file.
 
-## Built on Freefall
+### Where commands come from
 
-Yo Chat is a fork of [Freefall](https://github.com/walidboulanouar/freefall) by Walid Boulanouar and the Freefall contributors. The original [Freefall guide](https://github.com/walidboulanouar/freefall/blob/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee/README.md) covers the upstream app, command grammar and safety controls.
+Git ignores `local/` because it holds generated files and your personal settings. On first install, Yo Chat copies the [default apps, aliases and settings](scripts/assistant-defaults/) and [command vocabulary](src/freefall/assistant/vocabulary/) into `local/config/`. Setup preserves existing customisations.
 
-[Security](SECURITY.md) · [MIT license](LICENSE)
+To teach a new shortcut, say **“Chat, when I say uni, I mean Blackboard”** and choose **Save**. “Open uni” will then open the included Durham Blackboard link. Your saved aliases and music files stay on your Mac.
+
+Use **Settings → Voice → Open command vocabulary** to edit phrases, or change `local/config/aliases.json` directly. See the [command guide](VOICE_COMMANDS.md) for examples.
+
+### Confirmations and privacy
+
+When **Say yes or no** appears, you can answer for up to 10 seconds without holding the talk keys, even when hands-free is off. Anyone nearby can respond. Turn off **Settings → Voice → Listen for confirmation replies** to use the buttons instead. Use push-to-talk for sensitive work.
+
+## Optional Spark planning
+
+Fresh installs start with Spark disabled. Yo Chat checks local shortcuts first and can use Qwen3-4B on your Mac to interpret paraphrases. Tasks such as “Work out why this window is stuck” require a configured Spark planner, which receives the request and screen context. If it’s unavailable, Yo Chat shows “Unable to figure that out right now” and keeps local commands available.
+
+See the [Spark setup instructions](ASSISTANT.md#manage-from-the-freefall-folder) and [hands-free guide](ASSISTANT.md#hands-free).
+
+## Credits
+
+Yo Chat is a fork of [Freefall](https://github.com/walidboulanouar/freefall) by Walid Boulanouar and the Freefall contributors. The [upstream guide](https://github.com/walidboulanouar/freefall/blob/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee/README.md) covers the original app, command grammar and safety controls.
+
+[Security](SECURITY.md) · [MIT licence](LICENSE)

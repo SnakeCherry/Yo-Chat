@@ -312,7 +312,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 let w = Hotkey(id: 4, keyCode: UInt32(wake.keyCode), modifiers: wake.carbonModifiers,
                                down: { [weak self] in
                     guard let state = self?.state else { return }
-                    state.setHandsFree(state.wakeToken == nil)
+                    state.setHandsFree(state.wakeToken == nil, clear: true)
                 }, up: {})
                 if w.registered { wakeHotkey = w } else { taken.append(wake.display) }
             }

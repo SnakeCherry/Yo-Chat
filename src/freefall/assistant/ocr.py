@@ -2,7 +2,8 @@
 
 Order of play for "click applied security": the accessibility table first (locate.py), then this, then the
 screen model. Recognition is local (Vision, ~0.2 s). The screenshot is taken to a private temp file, read once and
-deleted. Only an unambiguous phrase on screen is clicked, and risky words are never clicked from OCR text alone.
+deleted. A phrase that is on screen once is clicked. If it is there several times, each one gets a numbered badge
+and the next "1", "two", ... picks it (Picks). Risky words are never clicked from OCR text alone.
 """
 
 import asyncio
@@ -12,8 +13,10 @@ import os
 import re
 import subprocess
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 
+from .. import instant
 from . import ROOT, locate
 
 SWIFT = r'''
@@ -54,6 +57,25 @@ RISKY = re.compile(
 )
 REQUEST = locate.REQUEST
 MIN_CHARS = 3
+# The app keeps at most 8 lasting drawings; fading ones are gone before anyone can answer.
+MAX_PICKS = 8
+PICK_SECONDS = 30
+BADGE_GAP = 16  # points left of the text, so the number does not cover it
+NUMBERS = {w: n for n, names in enumerate((
+    "1 one won first 1st", "2 two to too second 2nd", "3 three third 3rd", "4 four for fourth 4th",
+    "5 five fifth 5th", "6 six sixth 6th", "7 seven seventh 7th", "8 eight ate eighth 8th",
+), 1) for w in names.split()}
+ANSWER = re.compile(
+    r"(?:(?:click|press|tap|select|choose|pick)(?: on)? )?(?:the )?(?:(?:number|option) )?(\w+)(?: one| option)?(?: please)?",
+    re.I,
+)
+DISMISS = re.compile(r"(?:cancel|none(?: of (?:them|those))?|neither|never ?mind|no)", re.I)
+
+
+def number(text):
+    """The choice a reply names ("1", "number two", "the third one"), else None."""
+    m = ANSWER.fullmatch(text.strip(" .!?,"))
+    return NUMBERS.get(m[1].casefold()) if m else None
 
 
 def binary():
@@ -104,14 +126,15 @@ def norm(text):
     return re.sub(r"[^\w]+", " ", text.casefold()).split()
 
 
-def matches(data, phrase):
-    """(tier, centre_x, centre_y, line) for each place the phrase is on screen. Tier 1: the line is the phrase."""
+def occurrences(data, phrase):
+    """Every place the phrase is on screen, in reading order. Tier 1: the line is the phrase."""
     want = [w for w in norm(phrase) if w not in locate.FILLER]
     found = []
     if not want:
         return found
+    ox, oy = data.get("origin", (0, 0))
     for entry in data["lines"]:
-        words = [(n, w) for w in entry["words"] for n in norm(w["t"])]
+        words = [(n, w) for w in entry["words"] for n in norm(w["t"]) if n not in locate.FILLER]
         names = [n for n, _ in words]
         for i in range(len(names) - len(want) + 1):
             if names[i:i + len(want)] != want:
@@ -119,26 +142,125 @@ def matches(data, phrase):
             boxes = [w for _, w in words[i:i + len(want)]]
             x0, y0 = min(b["x"] for b in boxes), min(b["y"] for b in boxes)
             x1, y1 = max(b["x"] + b["w"] for b in boxes), max(b["y"] + b["h"] for b in boxes)
-            ox, oy = data.get("origin", (0, 0))
-            found.append((1 if len(names) == len(want) else 2, round((x0 + x1) / 2 + ox), round((y0 + y1) / 2 + oy), entry["line"]))
-    best = min((t for t, *_ in found), default=None)
-    return [m for m in found if m[0] == best]
+            found.append({"tier": 1 if len(names) == len(want) else 2, "x": round((x0 + x1) / 2 + ox),
+                          "y": round((y0 + y1) / 2 + oy), "left": round(x0 + ox), "line": entry["line"]})
+    return sorted(found, key=lambda m: (m["y"], m["x"]))
+
+
+def matches(data, phrase):
+    """(tier, centre_x, centre_y, line) for the best places the phrase is on screen: whole lines if any."""
+    found = occurrences(data, phrase)
+    best = min((m["tier"] for m in found), default=None)
+    return [(m["tier"], m["x"], m["y"], m["line"]) for m in found if m["tier"] == best]
 
 
 def plan(data, request):
-    """What to do with a spoken request: ("click", x, y, label) / ("say", message) / None to pass it on."""
+    """What to do with a spoken request: ("click", x, y, label) / ("choose", phrase, places) / None to pass it on."""
     m = REQUEST.fullmatch(request.strip())
     if not m or locate.COMPOUND.search(m[1]) or len(m[1].strip()) < MIN_CHARS:
         return None
     if RISKY.search(m[1]):
         return None
-    found = matches(data, m[1])
+    found = occurrences(data, m[1])
     if not found:
         return None
     if len(found) > 1:
-        return ("say", f"“{m[1].strip()}” appears {len(found)} times on screen. Say more of the name.")
-    _, x, y, line = found[0]
-    return ("click", x, y, line)
+        return ("choose", m[1].strip(), found)
+    return ("click", found[0]["x"], found[0]["y"], found[0]["line"])
+
+
+async def click(x, y):
+    from .login import Mac
+
+    await asyncio.to_thread(Mac().click, x, y)
+
+
+class Picks:
+    """The numbered badges on screen, waiting for the user to say which one."""
+
+    def __init__(self, s):
+        self.s = s
+        self.phrase = None
+        self.places = []
+        self.ids = []
+        self.timer = None
+
+    @property
+    def waiting(self):
+        return bool(self.places)
+
+    async def offer(self, phrase, found):
+        """Badge each place and ask. False when nothing could be drawn."""
+        await self.clear()
+        places, lines = [], []
+        try:
+            await self.s.fresh()
+            frame = self.s.ring.newest()
+            for place in found:
+                at = instant.pointer_in_frame(max(place["left"] - BADGE_GAP, 2), place["y"], frame, self.s.displays)
+                if not at or len(places) == MAX_PICKS:
+                    continue
+                places.append(place)
+                n = len(places)
+                lines.append(f"step {n} {at[0]} {at[1]} @yc-pick{n} color=red keep")
+            if not places:
+                return False
+            self.ids = [f"yc-pick{n}" for n in range(1, len(places) + 1)]
+            drawn = await self.s.draw_lines(lines)
+        except Exception:
+            drawn = []
+        if len(drawn) != len(lines) or not all(line.endswith(" (ok)") for line in drawn):
+            await self.clear()
+            return False
+        self.phrase, self.places = phrase, places
+        self.timer = asyncio.get_running_loop().call_later(
+            PICK_SECONDS, lambda: self.s.side_job(self.clear()))
+        count = len(places)
+        shown = f"first {count} of {len(found)}" if count < len(found) else str(count)
+        await self.s.assistant_notice(f"“{phrase}”: {shown} matches. Which one? Say 1 to {count}.")
+        return True
+
+    async def clear(self):
+        """Forget the question and take the badges off the screen."""
+        if self.timer:
+            self.timer.cancel()
+        ids, self.ids, self.places, self.timer = self.ids, [], [], None
+        if ids:
+            with suppress(Exception):  # they may already be gone (Esc, drawing turned off)
+                await self.s.draw_lines([f"erase @{i}" for i in ids])
+
+    async def reply(self, text):
+        """True when the text answered the question. Anything else drops the question and runs as usual."""
+        if not self.waiting:
+            return False
+        if DISMISS.fullmatch(text.strip(" .!?,")):
+            await self.clear()
+            await self.s.assistant_notice("Cancelled")
+            return True
+        if (n := number(text)) is None:
+            await self.clear()
+            return False
+        if n > len(self.places):
+            await self.s.assistant_notice(f"Say a number from 1 to {len(self.places)}")
+            return True
+        place, phrase = self.places[n - 1], self.phrase
+        await self.clear()
+        if self.s.turn_busy():
+            await self.s.assistant_notice("Another task is running. Say “click” again afterwards.")
+            return True
+        try:  # the page may have scrolled or changed since the badges went up
+            now = occurrences(await asyncio.to_thread(read_screen), phrase)
+        except Exception:
+            now = []
+        near = [m for m in now if abs(m["x"] - place["x"]) <= 12 and abs(m["y"] - place["y"]) <= 12]
+        if not near:
+            await self.s.assistant_notice(f"The screen changed. Say “click {phrase}” again.")
+            return True
+        if self.s.stopping or self.s.guard_tripped():
+            return True
+        await click(near[0]["x"], near[0]["y"])
+        await self.s.assistant_notice(f"Clicked “{phrase}” number {n}")
+        return True
 
 
 async def handle(s, text):
@@ -152,13 +274,13 @@ async def handle(s, text):
     decision = plan(data, text)
     if not decision:
         return False
-    if decision[0] == "say":
-        await s.assistant_notice(decision[1])
-        return True
     if s.stopping or s.guard_tripped():
         return True
-    from .login import Mac
-
-    await asyncio.to_thread(Mac().click, decision[1], decision[2])
+    if decision[0] == "choose":
+        _, phrase, found = decision
+        if not await s.picks.offer(phrase, found):
+            await s.assistant_notice(f"“{phrase}” appears {len(found)} times on screen. Say more of the name.")
+        return True
+    await click(decision[1], decision[2])
     await s.assistant_notice("Clicked “" + m[1].strip() + "”")
     return True

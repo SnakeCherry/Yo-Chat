@@ -50,7 +50,8 @@ BUTTON = re.compile(r"(?:please )?(?:click|press|tap)(?: on)? (?:the )?([\w ’'
 
 TRANSCRIBE = re.compile(
     r"(?:please )?(?:transcribe(?: (?:this|that|me|what i say|my voice|everything))?"
-    r"|(?:start|begin|turn on) (?:transcri(?:bing|ption)|dictation|dictating)|dictate)[.!?]*", re.I
+    r"|(?:start|begin|turn on) (?:transcri(?:bing|ption)|dictation|dictating)|dictate)[.!?]*",
+    re.I,
 )
 OPENWHISPR_ENV = Path.home() / "Library/Application Support/open-whispr/.env"
 
@@ -101,7 +102,9 @@ class Router:
         if intent.operation == "activate":
             return intent.text
         if intent.kind == "song":
-            return next((key.title() for key, path in self.songs.items() if path == intent.text), music.caption(intent.text))
+            return next(
+                (key.title() for key, path in self.songs.items() if path == intent.text), music.caption(intent.text)
+            )
         if intent.kind == "find_text":
             return "page text"
         if intent.kind == "window":
@@ -157,7 +160,11 @@ class Router:
             r"(?:please )?open(?:\s+dash\s+|\s*[-–—]\s*|\s+)(?:the )?black[\s-]*board[.!?]*", request, re.I
         ):
             return "open blackboard"
-        if m := re.fullmatch(r"(?:please )?(?:turn (?:the )?volume (up|down)|turn (up|down) (?:the )?volume|volume (up|down))[.!?]*", request, re.I):
+        if m := re.fullmatch(
+            r"(?:please )?(?:turn (?:the )?volume (up|down)|turn (up|down) (?:the )?volume|volume (up|down))[.!?]*",
+            request,
+            re.I,
+        ):
             return "press volume" + next(g for g in m.groups() if g).lower()
         if m := re.fullmatch(
             r"(?:(?:can|could|would) you |please )?(?:please )?(?:open(?: up)?|launch|switch to|pull up|bring up|go to|go on|take me to|fire up|start up|show me|pop open) (?:the |my )?([\w '-]+?)(?:,? please)?[.!?]?",
@@ -226,7 +233,11 @@ class Router:
         candidates = {
             app for name, app in self.names.items() if re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", text, re.I)
         }
-        if re.search(r"\b(?:don['’]t|cancel|avoid|stop|password|secret|token|dictate|paste|close|quit|payment|private|pin|passcode|clipboard|submit|download|buy|how|what|where|when|which|remove|replace|clear|erase)\b", text, re.I):
+        if re.search(
+            r"\b(?:don['’]t|cancel|avoid|stop|password|secret|token|dictate|paste|close|quit|payment|private|pin|passcode|clipboard|submit|download|buy|how|what|where|when|which|remove|replace|clear|erase)\b",
+            text,
+            re.I,
+        ):
             return None
         groups = [desktop.browser_choices(part, bundle) for part in clauses]
         if not candidates and all(groups):
@@ -242,10 +253,14 @@ class Router:
             return None
         multi = len(clauses) > 1
         cached = self.cache.get(key)
-        if cached and (cached in choices.values() or (
-            multi and len(cached.steps) == len(groups)
-            and all(step in group.values() for step, group in zip(cached.steps, groups))
-        )):
+        if cached and (
+            cached in choices.values()
+            or (
+                multi
+                and len(cached.steps) == len(groups)
+                and all(step in group.values() for step, group in zip(cached.steps, groups))
+            )
+        ):
             self.cache.move_to_end(key)
             self.record("Local", cache_hit=True)
             return self.cache[key]
@@ -293,8 +308,11 @@ class Router:
                 result = data[field]
                 if not multi:
                     return choices.get(result)
-                if (isinstance(result, list) and len(result) == len(groups)
-                        and all(isinstance(name, str) and name in group for name, group in zip(result, groups))):
+                if (
+                    isinstance(result, list)
+                    and len(result) == len(groups)
+                    and all(isinstance(name, str) and name in group for name, group in zip(result, groups))
+                ):
                     return instant.Intent("sequence", steps=tuple(choices[name] for name in result))
         except (TimeoutError, httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
             pass
@@ -316,8 +334,16 @@ class Router:
     def bare_song(self, request):
         # Bare titles are allowed only as complete, multiword matches. Never
         # reinterpret dictation, system commands or casual single words.
-        if (not request.isprintable() or len(request) > 120 or len(music.key(request).split()) < 2
-                or re.match(r"(?:type|write|say|click|open|close|press|stop|pause|play|send|search|download|go|switch|scroll|delete|turn|show|find|thank|do not|don't)\b", request, re.I)):
+        if (
+            not request.isprintable()
+            or len(request) > 120
+            or len(music.key(request).split()) < 2
+            or re.match(
+                r"(?:type|write|say|click|open|close|press|stop|pause|play|send|search|download|go|switch|scroll|delete|turn|show|find|thank|do not|don't)\b",
+                request,
+                re.I,
+            )
+        ):
             return None
         paths = self.songs_for(request)
         return instant.Intent("song", text=paths[0]) if len(paths) == 1 else None
@@ -354,28 +380,47 @@ class Router:
         return generic if generic and generic.kind == "open" else None
 
     def voice_action(self, request):
+        # Speech recognition often writes “increased volume”, or keeps the “the”.
+        if m := re.fullmatch(
+            r"(?:please )?(?:(increase|raise|boost)|decrease|reduce|lower)[sd]? (?:the |my )?(?:volume|sound)"
+            r"(?: please)?[.!?]*",
+            request.strip(),
+            re.I,
+        ):
+            return instant.Intent("press", keys=("volumeup" if m[1] else "volumedown",))
         if m := re.fullmatch(r"pause(?: the (?:music|video))?(?:,\s*(?:and )?|\s+and )(.+)", request, re.I):
             volume = self.expand(m[1])
             if volume in ("press volumedown", "press volumeup"):
-                return instant.Intent("sequence", steps=(
-                    instant.Intent("pause_media"), instant.Intent("press", keys=(volume.split()[1],))
-                ))
+                return instant.Intent(
+                    "sequence",
+                    steps=(instant.Intent("pause_media"), instant.Intent("press", keys=(volume.split()[1],))),
+                )
+        from . import quick
+
+        if found := quick.keys(request):
+            return found
         if TRANSCRIBE.fullmatch(request.strip()):
             if keys := dictation_keys():
                 return instant.Intent("press", keys=keys)
             return instant.Intent("clarify", text=DICTATION_HINT)
         if re.fullmatch(r"(?:please )?close (?:the )?(?:terminal|kitty|kittie)(?: window)?[.!?]*", request, re.I):
             return instant.Intent("close_window", text="kitty")
-        if re.fullmatch(r"(?:please )?close (?:this|the current|the front|current) (?:window|app|application)[.!?]*", request, re.I):
+        if re.fullmatch(
+            r"(?:please )?close (?:this|the current|the front|current) (?:window|app|application)[.!?]*", request, re.I
+        ):
             return instant.Intent("close_window", text="front")
         if re.fullmatch(r"(?:please )?pause(?: (?:the )?(?:music|video|song|playback|it))?[.!?]*", request, re.I):
             return instant.Intent("pause_media")
-        if (m := re.fullmatch(
-            r"(?:please )?(?:(?:go (?:on|to)|open|launch) you ?tube,? (?:and )?(?:play|search(?: for| up)?)"
-            r"|search you ?tube(?: for)?|search up (?:this |the )?song|play on you ?tube)"
-            r"[\s,:-]+(.{1,100}?)\s*[.!?]*", request, re.I
-        )) or (m := re.fullmatch(r"(?:play|search(?: up| for)?) (.{1,100}?) on you ?tube[.!?]*", request, re.I)):
-            if re.search(r"\bplay\b", request[:m.start(1)], re.I):
+        if (
+            m := re.fullmatch(
+                r"(?:please )?(?:(?:go (?:on|to)|open|launch) you ?tube,? (?:and )?(?:play|search(?: for| up)?)"
+                r"|search you ?tube(?: for)?|search up (?:this |the )?song|play on you ?tube)"
+                r"[\s,:-]+(.{1,100}?)\s*[.!?]*",
+                request,
+                re.I,
+            )
+        ) or (m := re.fullmatch(r"(?:play|search(?: up| for)?) (.{1,100}?) on you ?tube[.!?]*", request, re.I)):
+            if re.search(r"\bplay\b", request[: m.start(1)], re.I):
                 track = self.shortcut("play " + m[1].strip())
                 if track and (video := re.search(r"\[([A-Za-z0-9_-]{11})\]$", Path(track.text).stem)):
                     return instant.Intent("youtube", text="https://www.youtube.com/watch?v=" + video[1])
@@ -402,23 +447,44 @@ class Router:
                 return instant.Intent("sequence", steps=steps)
         return None
 
-    async def route(self, text, *, table=None, local_ready=True, contextual=False, controls_enabled=False, recent=None, editing=None, **context):
+    async def route(
+        self,
+        text,
+        *,
+        table=None,
+        local_ready=True,
+        contextual=False,
+        controls_enabled=False,
+        recent=None,
+        editing=None,
+        **context,
+    ):
         started = time.monotonic()
         request = self.expand(text)
         bundle = desktop.browser(context.get("app")) if contextual else None
         action = None
         if controls_enabled and contextual and request.isprintable():
-            if re.match(r"^(?:open|launch|quit|switch|close|restore|hide|unhide|move|tile|snap|mini|maxi|fill|full|left|right|bring|focus)", request, re.I):
+            if re.match(
+                r"^(?:open|launch|quit|switch|close|restore|hide|unhide|move|tile|snap|mini|maxi|fill|full|left|right|bring|focus)",
+                request,
+                re.I,
+            ):
                 await controls.warm_catalog()
             natural = self.vocab.translate(text, self)
-            original = natural if norm(text) not in self.phrases and natural.lower().startswith("switch to ") else request
+            original = (
+                natural if norm(text) not in self.phrases and natural.lower().startswith("switch to ") else request
+            )
             front = editing[0] if editing else bundle
             action = controls.extra(original, bundle, front) or controls.match(self, original, bundle, front)
         if contextual and not action and request.isprintable():
             if editing:
                 action = desktop.scoped_action(request, *editing)
             action = action or desktop.match(request, bundle, recent)
-            if not action and bundle and not re.match(r"^(?:type|write|say|search|google|look up|play)\b", request, re.I):
+            if (
+                not action
+                and bundle
+                and not re.match(r"^(?:type|write|say|search|google|look up|play)\b", request, re.I)
+            ):
                 parts = self.vocab.join.split(request)
                 if 2 <= len(parts) <= 4:
                     steps = tuple(desktop.match(self.expand(part), bundle) for part in parts)
@@ -435,11 +501,17 @@ class Router:
                     action = instant.Intent("sequence", steps=steps)
         if contextual and not action:
             action = self.bare_song(request)
-            if (not action and self.match_music_files and request.casefold().rstrip(".!") != "play pause"
-                    and (play := music.PLAY.fullmatch(request)) and not re.search(
-                r"\b(?:and then|then|and (?:open|play|send|search|click|download)|on (?:youtube|spotify|apple music)|from (?:youtube|spotify)|this video|the video|this page|on screen)\b",
-                play[1], re.I
-            )):
+            if (
+                not action
+                and self.match_music_files
+                and request.casefold().rstrip(".!") != "play pause"
+                and (play := music.PLAY.fullmatch(request))
+                and not re.search(
+                    r"\b(?:and then|then|and (?:open|play|send|search|click|download)|on (?:youtube|spotify|apple music)|from (?:youtube|spotify)|this video|the video|this page|on screen)\b",
+                    play[1],
+                    re.I,
+                )
+            ):
                 paths = self.songs_for(play[1])
                 artist = re.sub(r"^(?:(?:some |something |music |a song )?by |some )", "", play[1], flags=re.I)
                 tracks = music.matches(self.folders["music"], artist, artist=True) if not paths else ()
@@ -450,7 +522,9 @@ class Router:
                     hint = " or ".join(artists) if len(set(artists)) > 1 else "which version"
                     action = instant.Intent("clarify", text=f"Several matches · {hint}? Say the title and artist.")
                 else:
-                    action = instant.Intent("clarify", text="No MUSIC match · try the title, or say “search YouTube for…”")
+                    action = instant.Intent(
+                        "clarify", text="No MUSIC match · try the title, or say “search YouTube for…”"
+                    )
         if action:
             self.record("Native", routing_ms=round((time.monotonic() - started) * 1000, 2))
             return action, "Native", request
@@ -523,9 +597,14 @@ class Router:
             if intent:
                 self.record("Local", inference_ms=round((time.monotonic() - inference_start) * 1000, 2))
             route = "Local" if intent else "Spark"
-            if contextual and not intent and re.fullmatch(
-                r"(?:that|this|it|the other one|which one|play something|open something|the tab|switch tabs|change tabs|go to the tab|do it)[.!?]*",
-                request, re.I,
+            if (
+                contextual
+                and not intent
+                and re.fullmatch(
+                    r"(?:that|this|it|the other one|which one|play something|open something|the tab|switch tabs|change tabs|go to the tab|do it)[.!?]*",
+                    request,
+                    re.I,
+                )
             ):
                 intent = instant.Intent("clarify", text="Which app, tab or song do you mean?")
                 route = "Native"
@@ -603,8 +682,12 @@ def load(root):
     for title, filename in songs.items():
         key = norm(title)
         norm(filename)
-        if (not key or key in tracks or Path(filename).name != filename
-                or Path(filename).suffix.lower() not in music.AUDIO):
+        if (
+            not key
+            or key in tracks
+            or Path(filename).name != filename
+            or Path(filename).suffix.lower() not in music.AUDIO
+        ):
             raise ValueError("Use a unique song title and a plain audio filename")
         tracks[key] = str(Path(folders["music"]).expanduser() / filename)
     return Router(
@@ -614,9 +697,13 @@ def load(root):
         phrases,
         {norm(k): v for k, v in folders.items()},
         # Supply defaults to existing installs without rewriting personal aliases.
-        {"reels": "https://www.instagram.com/", "tiktok": "https://www.tiktok.com/",
-         "tik tok": "https://www.tiktok.com/", "tick tock": "https://www.tiktok.com/",
-         **{norm(k): v for k, v in sites.items()}},
+        {
+            "reels": "https://www.instagram.com/reels/",
+            "tiktok": "https://www.tiktok.com/",
+            "tik tok": "https://www.tiktok.com/",
+            "tick tock": "https://www.tiktok.com/",
+            **{norm(k): v for k, v in sites.items()},
+        },
         tracks,
         scan,
         lexicon.Lexicon(root),
