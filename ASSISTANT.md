@@ -136,3 +136,14 @@ For a linked worktree deployment, `YOCHAT_KEEP_ICON=1` retains the installed app
 After “open Blackboard”, if Firefox shows a Microsoft sign-in page, Yo Chat clicks the Durham account, types the password from the macOS Keychain, chooses “I can't use my Outlook mobile app right now”, reads the code for that account from the 2FA tool and types it. Already signed in means nothing extra happens. It stops if the page is not what it expects and never retries. “Chat, stop” cancels it.
 
 One-time setup: `security add-generic-password -s yochat-durham -a fkfz62 -w` (prompts for the password), then `./scripts/assistant login calibrate` for the click positions. Settings live in `local/config/login.json`; the password is never stored there. `./scripts/assistant login run` tests it from the terminal.
+
+### Transcribe, and press things by name
+
+- “Transcribe this” (also “start dictation”, “dictate”) sends OpenWhispr's own dictation hotkey, read from its settings (currently Fn+F5, tap mode). It keeps listening until you press the hotkey or OpenWhispr's button again. While it runs, hands-free listening can hear what you dictate, so use push-to-talk for commands.
+- “Click applied security”, “open the applied security module” or “select grades” look the name up in the shared app's accessibility table with no model: first the whole name, then every word you said appearing in one name. One match is pressed. Several different names produce a short list to choose from. Several things with the same name, or a page too large for the table, go to the screen model as before.
+
+### Clicking text on screen (OCR fallback)
+
+If “click applied security” finds nothing in the accessibility table, Yo Chat reads the main display with Apple's built-in text recognition (no language model, about one second) and clicks the centre of the phrase. It acts only when the phrase appears exactly once, or once as a whole label. If it appears several times you get “appears 3 times, say more of the name”. It never clicks from OCR text containing words like delete, pay, send, submit, confirm, sign out or password, and it ignores compound requests. Anything it cannot place goes to the screen model as before. Needs Drive or Background with full-screen sharing. The screenshot is a private temp file, deleted straight after reading.
+
+Try it without clicking: `./scripts/assistant ocr find applied security` prints where the phrase is on the main display. The first run compiles a small Swift helper into `local/runtime/ocr-find`. Only the main display is searched.

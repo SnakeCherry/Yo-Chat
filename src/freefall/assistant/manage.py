@@ -334,6 +334,11 @@ def main(args):
             print("Speech detection:", "Silero" if SILERO.is_file() else "Energy")
             print("Yo Chat:", "installed" if (ROOT / "models/wake/tokens.txt").exists() else "absent")
             print("qwen3-4b:", "installed" if MODEL.exists() else "absent", "router PID:", running())
+        case ["ocr", "find", *words] if words:
+            from . import ocr
+            data = ocr.read_screen()
+            for tier, x, y, line in ocr.matches(data, " ".join(words)):
+                print(f"{x},{y}  ({'whole line' if tier == 1 else 'inside a line'})  {line[:70]}")
         case ["login", "calibrate"]:
             from . import login
             login.calibrate(ROOT)

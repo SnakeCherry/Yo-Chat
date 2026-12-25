@@ -23,7 +23,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import assistant, draw, instant
-from ..assistant import context as desktop, control, download, login, shadow100, wake
+from ..assistant import context as desktop, control, download, login, ocr, shadow100, wake
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
@@ -1523,6 +1523,10 @@ class Session:
                         await self.choices.offer("Open", f"Open {candidate}?", candidate, router)
                     else:
                         await self.assistant_notice("Unknown destination. Try its full name.")
+                    return
+                if intent is None and route == "Spark" and download.allowed(self) and await ocr.handle(self, text):
+                    router.record("Native", action="ocr_click")
+                    self.idle()
                     return
                 self.idle()
                 if self.guard_tripped():
