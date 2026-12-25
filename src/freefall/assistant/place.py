@@ -7,8 +7,9 @@ inside the chosen display. Uses System Events, so it needs the same Accessibilit
 import asyncio
 import re
 import subprocess
+from pathlib import Path
 
-from . import locate
+from . import ROOT, locate, login
 
 WHICH = r"(second|2nd|other|another|external|secondary|next|main|primary|first|left|right|third|3rd)"
 REQUEST = re.compile(
@@ -24,6 +25,7 @@ on run argv
   set dy to (item 3 of argv) as integer
   set dw to (item 4 of argv) as integer
   set dh to (item 5 of argv) as integer
+  delay ((item 6 of argv) as real)
   tell application "System Events"
     if procName is "" then set procName to name of first process whose frontmost is true
     tell process procName
@@ -87,38 +89,137 @@ def valid_app(name):
     return bool(re.fullmatch(r"[\w .+&'-]{1,60}", name)) and not name.startswith("-")
 
 
-def move(app, target):
-    if app:
-        subprocess.run(["/usr/bin/open", "-a", app], check=True, timeout=15, capture_output=True)
+FIREFOX = "/Applications/Firefox.app/Contents/MacOS/firefox"
+
+
+def resolve(router, phrase):
+    """What "open <phrase>" means here: ("app", name) / ("url", https url) / ("folder", path), or None."""
+    step = router.step("open " + phrase)
+    if not step or step.kind != "open" or not step.text:
+        return None
+    text = step.text
+    if text.startswith("https://"):
+        return ("url", text)
+    if text.startswith(("/", "~")):
+        path = Path(text).expanduser()
+        return ("folder", str(path)) if path.is_dir() else None
+    return ("app", text) if valid_app(text) else None
+
+
+def launch(dest):
+    """Open the destination so that it is the front window. Returns the delay to let a new window appear."""
+    kind, value = dest
+    if kind == "app":
+        subprocess.run(["/usr/bin/open", "-a", value], check=True, timeout=15, capture_output=True)
+        return "", 0.3
+    if kind == "url":
+        # A new window, so only this site moves and the tabs in your other Firefox windows stay put.
+        if Path(FIREFOX).exists():
+            subprocess.Popen([FIREFOX, "--new-window", value], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        else:
+            subprocess.run(["/usr/bin/open", "-a", "Firefox", value], check=True, timeout=15, capture_output=True)
+        return "", 1.6
+    subprocess.run(["/usr/bin/open", value], check=True, timeout=15, capture_output=True)
+    return "", 1.0
+
+
+def move(process, target, settle=0.3):
     done = subprocess.run(
-        ["/usr/bin/osascript", "-e", SCRIPT, app or "", str(target["x"]), str(target["y"]), str(target["w"]), str(target["h"])],
+        ["/usr/bin/osascript", "-e", SCRIPT, process, str(target["x"]), str(target["y"]), str(target["w"]),
+         str(target["h"]), str(settle)],
         capture_output=True, text=True, timeout=30,
     )
     if done.returncode != 0:
         raise RuntimeError((done.stderr or "move failed").strip().splitlines()[-1][:120])
 
 
+def place(dest, target):
+    """dest None moves the window already in front."""
+    if dest is None:
+        return move("", target, 0.0)
+    process, settle = launch(dest)
+    move(dest[1] if dest[0] == "app" else process, target, settle)
+
+
+OPEN = re.compile(r"(?:please )?(?:open|launch|bring up|pull up)(?: up)? (?:the |my )?(.{1,60}?)[.!?]*", re.I)
+
+
+def plan(router, request):
+    """Clauses in order: ("open", phrase) or ("place", phrase|None, which). Needs at least one placing clause."""
+    parts = router.vocab.join.split(request.strip())
+    if not 1 <= len(parts) <= 4:
+        return None
+    steps, placed = [], False
+    for part in (p.strip() for p in parts):
+        if found := parse(part):
+            steps.append(("place", *found))
+            placed = True
+        elif m := OPEN.fullmatch(part):
+            steps.append(("open", m[1].strip()))
+        else:
+            return None
+    return steps if placed else None
+
+
+def plain_open(dest):
+    kind, value = dest
+    if kind == "app":
+        subprocess.run(["/usr/bin/open", "-a", value], check=True, timeout=15, capture_output=True)
+    elif kind == "url":
+        subprocess.run(["/usr/bin/open", "-a", "Firefox", value], check=True, timeout=15, capture_output=True)
+    else:
+        subprocess.run(["/usr/bin/open", value], check=True, timeout=15, capture_output=True)
+
+
+def is_blackboard(router, dest):
+    return bool(dest and dest[0] == "url" and dest[1] == router.websites.get("blackboard") and login.configured(ROOT))
+
+
+async def open_step(s, router, phrase):
+    dest = resolve(router, phrase)
+    if dest is None:
+        await s.assistant_notice(f"I can open apps, saved sites and folders, and “{phrase}” is none of those.")
+        return False
+    await asyncio.to_thread(plain_open, dest)
+    if is_blackboard(router, dest):
+        await login.job(s, ROOT)  # finishes here, where its click positions are valid, before anything else moves
+    return True
+
+
+async def place_step(s, router, phrase, which):
+    dest = None
+    if phrase:
+        dest = resolve(router, phrase)
+        if dest is None:
+            await s.assistant_notice(f"I can place apps, saved sites and folders, and “{phrase}” is none of those.")
+            return False
+    ds = await asyncio.to_thread(displays)
+    target = pick(which, ds)
+    if target is None:
+        await s.assistant_notice(f"No {which} display found · {len(ds)} connected")
+        return False
+    name = phrase or "window"
+    if is_blackboard(router, dest):
+        await asyncio.to_thread(launch, dest)
+        await login.job(s, ROOT)
+        dest = None
+    await s.assistant_notice(f"Putting {name} on the {which} display…")
+    await asyncio.to_thread(place, dest, target)
+    await s.assistant_notice(f"{name.capitalize()} is on the {which} display")
+    return True
+
+
 async def job(s, router, request):
-    notice = s.assistant_notice
-    parsed = parse(request)
-    if not parsed:
+    steps = plan(router, request)
+    if not steps:
         return
-    app_phrase, which = parsed
-    app = None
-    if app_phrase:
-        step = router.shortcut("open " + app_phrase)
-        if not step or step.kind != "open" or not valid_app(step.text) or step.text.startswith(("http:", "https:", "/", "~")):
-            return await notice(f"I only know how to place apps, and “{app_phrase}” is not one I recognise.")
-        app = step.text
     try:
-        ds = await asyncio.to_thread(displays)
-        target = pick(which, ds)
-        if target is None:
-            return await notice(f"No {which} display found · {len(ds)} connected")
-        await notice(f"{'Moving' if not app else 'Opening ' + app + ' on'} the {which} display…")
-        await asyncio.to_thread(move, app, target)
+        for step in steps:
+            ok = await (open_step(s, router, step[1]) if step[0] == "open" else place_step(s, router, step[1], step[2]))
+            if not ok:
+                return
     except asyncio.CancelledError:
         raise
     except Exception as why:
-        return await notice("Could not place the window: " + str(why)[:100] + " · needs Accessibility")
-    await notice(f"{app or 'Window'} is on the {which} display")
+        await s.assistant_notice("Could not do that: " + str(why)[:100] + " · placing needs Accessibility")

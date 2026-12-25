@@ -112,6 +112,8 @@ freefall = ["tested_models.json", "update_keys.json", "assistant/vocabulary/*.js
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Always test the source tree, even when PYTHONPATH points at a built app bundle.
+pythonpath = ["src"]
 addopts = "-q"
 
 # CI gate (make ci, docs in CONTRIBUTING.md). Ruff runs on every Python file in

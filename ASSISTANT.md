@@ -160,3 +160,19 @@ Try it without clicking: `./scripts/assistant ocr find applied security` prints 
 
 - “Open Claude on the second monitor”, “open Obsidian on my other screen”, “move this window to the left display”: opens the app if needed, then moves and fits its front window inside that display. Displays are chosen as second/other/external (the first non-main display), main/primary, left/right or third. It needs Accessibility, and it says so if the move is refused.
 - “Open Obsidian and transcribe this” opens the app, then starts OpenWhispr dictation. Any recognised “open …” can be followed by “transcribe this”.
+
+Placing works for anything you can “open”: apps (“open Claude on the second monitor”), your saved sites (“open reels on the second monitor”, “open TikTok on the other screen”) and folders (“open the music folder on the left display”). A site opens in a new Firefox window so only that site moves. “Open Blackboard on the second monitor” signs in first, where the fixed click positions are valid, then moves the window. You can chain up to four clauses in one breath: “open Blackboard and open reels on the second monitor” opens Blackboard (and signs in), then opens Reels in a new window on the second display. At least one clause must name a display; anything else in the chain that is not an “open …” goes to the screen model instead.
+
+Placing works for anything you can “open”: apps (“open Claude on the second monitor”), your saved sites (“open reels on the second monitor”, “open TikTok on the other screen”) and folders (“open the music folder on the left display”). A site opens in a new Firefox window so only that site moves. “Open Blackboard on the second monitor” signs in first, where the fixed click positions are valid, then moves the window. You can chain up to four clauses in one breath: “open Blackboard and open reels on the second monitor” opens Blackboard (and signs in), then opens Reels in a new window on the second display. At least one clause must name a display; anything else in the chain that is not an “open …” goes to the screen model instead.
+
+### Rebuild yourself
+
+Say “rebuild yourself” (or “rebuild”, “rebuild Yo Chat”). Yo Chat asks “Say yes or no”, and on yes runs `scripts/Rebuild.command` detached: it quits, builds and reopens in about a minute. Progress goes to `local/logs/rebuild.log`. Needs Drive or Background with full-screen sharing.
+
+### Blackboard sign-in when Firefox is on another monitor
+
+If the front Firefox window is where it was calibrated (by default the main display), the sign-in uses the fixed click positions, as before. If Firefox is anywhere else, for example the second monitor, it reads that window's text instead and clicks what it finds: your account, “Enter password”, “I can't use my Outlook mobile app”, the verification-code option and “Enter code”. It waits for each page to appear and stops without clicking if one never does. Run `./scripts/assistant login calibrate` once to record where the calibrated window is. `./scripts/assistant login probe` prints what the reader sees on the current sign-in page, and you can change the words it looks for under `texts` in `local/config/login.json`.
+
+### Pausing songs played in mpv.app
+
+When your songs open in `mpv.app` (the usual macOS default player for them), “pause” stops that mpv process and “resume” or “play” continues it, whichever window is in front. mpv.app has no Pause button the window-based pause could press, and no control socket. The window may look unresponsive while it is paused; that is normal. If no mpv is running, “pause” falls back to the old behaviour (a Pause button in the front media app or browser).

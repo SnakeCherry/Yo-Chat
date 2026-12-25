@@ -1661,3 +1661,50 @@ def test_open_app_then_transcribe_is_one_native_sequence(router):
     intent, route, _ = asyncio.run(router.route("open Obsidian and transcribe this"))
     assert route == "Native" and intent.kind == "sequence"
     assert [s.kind for s in intent.steps] == ["open", "press"] and intent.steps[0].text == "Obsidian"
+
+
+def test_place_resolves_apps_sites_and_folders(router, tmp_path):
+    from freefall.assistant import place
+
+    assert place.resolve(router, "reels") == ("url", "https://www.instagram.com/")
+    assert place.resolve(router, "tiktok") == ("url", "https://www.tiktok.com/")
+    assert place.resolve(router, "blackboard") == ("url", "https://blackboard.durham.ac.uk/")
+    assert place.resolve(router, "claude") == ("app", "Claude")
+    assert place.resolve(router, "obsidian")[0] == "app" and place.resolve(router, "obsidian")[1].casefold() == "obsidian"
+    assert place.parse("Open reels on the second monitor") == ("reels", "second")
+    assert place.parse("open tik tok on the other screen") == ("tik tok", "other")
+    assert place.parse("open blackboard on the second display") == ("blackboard", "second")
+
+
+def test_placing_requests_reach_the_place_job_from_a_session(router, monkeypatch):
+    from freefall.assistant import place
+
+    calls = []
+
+    async def fake_job(s, r, request):
+        calls.append(request)
+
+    monkeypatch.setattr(place, "job", fake_job)
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+
+    async def go():
+        async with client("drive") as (ws, s):
+            for phrase in ("Yo Chat, open reels on the second monitor",
+                           "Yo Chat, open Blackboard and open reels on the second monitor.",
+                           "Yo Chat, open Claude on the second monitor"):
+                await s.start(phrase, user=True)
+                await asyncio.sleep(0.05)
+
+    asyncio.run(asyncio.wait_for(go(), 5))
+    assert len(calls) == 3 and all("second monitor" in c for c in calls), calls
+
+
+def test_place_plan_chains_clauses(router):
+    from freefall.assistant import place
+
+    assert place.plan(router, "open Blackboard and open reels on the second monitor") == [
+        ("open", "Blackboard"), ("place", "reels", "second")]
+    assert place.plan(router, "open reels on the second monitor, then open tiktok on the main screen") == [
+        ("place", "reels", "second"), ("place", "tiktok", "main")]
+    assert place.plan(router, "open Blackboard") is None
+    assert place.plan(router, "open reels on the second monitor and delete everything") is None
