@@ -23,7 +23,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import assistant, draw, instant
-from ..assistant import context as desktop, control, download, login, ocr, shadow100, shazam, wake
+from ..assistant import context as desktop, control, download, login, ocr, place, shadow100, shazam, wake
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
@@ -1429,6 +1429,10 @@ class Session:
                         and login.configured(assistant.ROOT) and not (getattr(self, "login_job", None) and not self.login_job.done())):
                     router.record("Native", action="blackboard_login")
                     self.login_job = self.side_job(login.job(self, assistant.ROOT))
+                if place.parse(text) and login.allowed(self):
+                    router.record("Native", action="place_window")
+                    self.side_job(place.job(self, router, text))
+                    return
                 if shazam.REQUEST.fullmatch(router.expand(text).strip()) and login.allowed(self):
                     if getattr(self, "shazam_job", None) and not self.shazam_job.done():
                         await self.assistant_notice("Already listening · Chat, stop cancels it")

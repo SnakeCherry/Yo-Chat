@@ -1,9 +1,11 @@
 """A single owner-requested YouTube media download, independent of the planner."""
 import asyncio
+import json
 import os
 from pathlib import Path
 import re
 import signal
+import subprocess
 import tempfile
 from urllib.parse import parse_qs, urlsplit
 import uuid
@@ -13,7 +15,7 @@ from . import ROOT
 VIDEO = re.compile(r"[A-Za-z0-9_-]{11}")
 REQUEST = re.compile(
     r"(?:please )?(?:download|save) "
-    r"(?:(?:(?:this|the|current) )?(?:youtube )?(?P<kind>song|track|video|audio)"
+    r"(?:(?:(?:this|the|current) )?(?:youtube |instagram )?(?P<kind>song|track|video|audio|reel)"
     r"(?: (?P<link>https?://\S+))?|(?P<url>https?://\S+)|this(?= as ))"
     r"(?: as (?:an? )?(?P<format>mp ?[34]))?(?: to (?:my )?music(?: folder)?)?[.!?]*", re.I
 )
@@ -22,7 +24,7 @@ REQUEST = re.compile(
 def requested_format(match):
     if match["format"]:
         return match["format"].lower().replace(" ", "")
-    return "mp4" if (match["kind"] or "").lower() == "video" else "mp3"
+    return "mp4" if (match["kind"] or "").lower() in ("video", "reel") else "mp3"
 
 
 def video_id(address):
@@ -42,17 +44,82 @@ def video_id(address):
         return None
 
 
-def arguments(binary, video, fmt="mp3"):
+CODE = re.compile(r"[A-Za-z0-9_-]{5,20}")
+BROWSERS = ("firefox", "chrome", "safari", "brave", "edge")
+
+
+def instagram_code(address):
+    """The shortcode of an instagram.com reel, post or tv link, or None."""
+    try:
+        url = urlsplit(address)
+        if (url.scheme != "https" or url.netloc.lower() not in {"www.instagram.com", "instagram.com"}
+                or not address.isprintable()):
+            return None
+        parts = [p for p in url.path.split("/") if p]
+        for i, part in enumerate(parts[:-1]):
+            if part in ("reel", "reels", "p", "tv") and CODE.fullmatch(parts[i + 1]):
+                return parts[i + 1]
+    except ValueError:
+        pass
+    return None
+
+
+def source(text):
+    """("youtube", id) / ("instagram", code) for a typed link or for the client's reply token, else None."""
+    if text.startswith("ig:") and CODE.fullmatch(text[3:]):
+        return ("instagram", text[3:])
+    if VIDEO.fullmatch(text):
+        return ("youtube", text)
+    if code := instagram_code(text):
+        return ("instagram", code)
+    if vid := video_id(text):
+        return ("youtube", vid)
+    return None
+
+
+def arguments(binary, video, fmt="mp3", site="youtube", cookies=None):
     if fmt not in ("mp3", "mp4"):
         raise ValueError("Unsupported media format")
-    if not VIDEO.fullmatch(video):
-        raise ValueError("Invalid YouTube video ID")
+    if site == "instagram":
+        if not CODE.fullmatch(video):
+            raise ValueError("Invalid Instagram link")
+        address = "https://www.instagram.com/p/" + video + "/"
+    else:
+        if not VIDEO.fullmatch(video):
+            raise ValueError("Invalid YouTube video ID")
+        address = "https://www.youtube.com/watch?v=" + video
+    extra = ["--cookies-from-browser", cookies] if site == "instagram" and cookies in BROWSERS else []
     return [
         str(binary), "--ignore-config", "--no-plugin-dirs", "--no-cache-dir", "--no-playlist",
-        "--no-overwrites", "--no-progress", "--socket-timeout", "15",
+        "--no-overwrites", "--no-progress", "--socket-timeout", "15", *extra,
         "-t", fmt, "-o", "%(title).110B [%(id)s].%(ext)s",
-        "--", "https://www.youtube.com/watch?v=" + video,
+        "--", address,
     ]
+
+
+def cookie_browser():
+    """Opt-in only: "instagram_cookies_from_browser": "firefox" in settings.json lets yt-dlp use your login."""
+    try:
+        value = json.loads((ROOT / "config/settings.json").read_text()).get("instagram_cookies_from_browser")
+    except (OSError, ValueError):
+        return None
+    return value if value in BROWSERS else None
+
+
+def notify_mac(message):
+    subprocess.run(
+        ["/usr/bin/osascript", "-e", "on run argv", "-e", 'display notification (item 1 of argv) with title "Yo Chat"',
+         "-e", "end run", message[:200]],
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=False,
+    )
+
+
+async def announce(message):
+    """A macOS notification as well as the menu notice, because the menu notice disappears in seconds."""
+    try:
+        await asyncio.to_thread(notify_mac, message)
+    except Exception:
+        pass
 
 
 def allowed(s):
@@ -70,14 +137,16 @@ async def run(s, router, address, fmt="mp3"):
         if not allowed(s):
             return await notice("Download needs Drive or Background with screen sharing")
         if address:
-            video = video_id(address)
+            found = source(address)
         elif "assistant.youtube" in s.capabilities:
             token = "video-" + uuid.uuid4().hex
-            video = await s.request(token, "assistant.video.request", 2, id=token)
+            reply = await s.request(token, "assistant.video.request", 2, id=token)
+            found = source(reply) if isinstance(reply, str) else None
         else:
-            video = None
-        if not isinstance(video, str) or not VIDEO.fullmatch(video):
-            return await notice("Open one YouTube video in Firefox or type download and its URL")
+            found = None
+        if not found:
+            return await notice("Open one YouTube video or Instagram reel in Firefox, or type download and its URL")
+        site, video = found
         if not allowed(s):
             return
         key = "videos" if fmt == "mp4" and "videos" in router.folders else "music"
@@ -113,7 +182,7 @@ async def run(s, router, address, fmt="mp3"):
             if not allowed(s):
                 return
             proc = await asyncio.create_subprocess_exec(
-                *arguments(binary, video, fmt), env=env, cwd=temp, start_new_session=True,
+                *arguments(binary, video, fmt, site, cookie_browser()), env=env, cwd=temp, start_new_session=True,
                 stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
             )
             try:
@@ -129,12 +198,16 @@ async def run(s, router, address, fmt="mp3"):
             outputs = list(Path(temp).glob(f"*.{fmt}"))
             if (code != 0 or len(outputs) != 1 or outputs[0].is_symlink() or not outputs[0].is_file()
                     or not outputs[0].name.endswith(suffix) or not outputs[0].stat().st_size):
-                return await notice(f"{label} download failed · check yt-dlp, ffmpeg and video availability")
+                hint = ("Instagram may need you signed in · set instagram_cookies_from_browser" if site == "instagram"
+                        else "check yt-dlp, ffmpeg and video availability")
+                return await notice(f"{label} download failed · {hint}")
             if not allowed(s):
                 return
             media = outputs[0]
             os.link(media, folder / media.name)
-        await notice(f"Saved {label} · " + media.stem[:48])
+        done = f"Saved {label} to {key.title()} · " + re.sub(r" \[[^\]]+\]$", "", media.stem)[:60]
+        await notice(done)
+        await announce(done)
     except FileExistsError:
         await notice(f"{label} already exists")
     except TimeoutError:

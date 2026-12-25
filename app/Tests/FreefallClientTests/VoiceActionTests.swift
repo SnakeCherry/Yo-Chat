@@ -9,6 +9,11 @@ struct VoiceActionTests {
         #expect(ClientSession.youtubeID(base + "&list=RDB402rKl4bUg&start_radio=1") == "B402rKl4bUg")
         #expect(ClientSession.youtubeID(base + "&v=aaaaaaaaaaa") == nil)
         #expect(ClientSession.youtubeID("https://youtube.com.evil.test/watch?v=B402rKl4bUg") == nil)
+        #expect(ClientSession.instagramToken("https://www.instagram.com/reel/C1abc23DEf/?igsh=x") == "ig:C1abc23DEf")
+        #expect(ClientSession.instagramToken("https://www.instagram.com/someone/p/C1abc23DEf/") == "ig:C1abc23DEf")
+        #expect(ClientSession.instagramToken("https://instagram.com.evil.test/reel/C1abc23DEf/") == nil)
+        #expect(ClientSession.instagramToken("http://www.instagram.com/reel/C1abc23DEf/") == nil)
+        #expect(ClientSession.instagramToken("https://www.instagram.com/explore/") == nil)
     }
 
     @Test func audioNeedsAnExplicitRegularFile() throws {

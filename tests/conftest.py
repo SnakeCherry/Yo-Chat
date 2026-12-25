@@ -154,3 +154,13 @@ def _tests_do_not_depend_on_the_host(request: pytest.FixtureRequest, monkeypatch
     yield
     if problems:
         pytest.fail("this test depends on the OS it runs on:\n  " + "\n  ".join(sorted(set(problems))))
+
+
+@pytest.fixture(autouse=True)
+def no_real_notifications(monkeypatch):
+    """Tests must never pop macOS notifications."""
+    from freefall.assistant import download
+
+    sent = []
+    monkeypatch.setattr(download, "notify_mac", sent.append)
+    return sent
