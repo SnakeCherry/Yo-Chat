@@ -41,7 +41,7 @@ The local wake package is sherpa-onnx 2.0.4 with the GigaSpeech Zipformer 3.3M k
 | Clear context | Clear recent task and shortcut context |
 | Chat, stop | Cancel the active task |
 
-The Spark build uses Firefox for HTTPS links. A browser-restricted session refuses a different target. Opening a URL does not sign you in. You can choose a file in Finder or ask for it by title. With filename matching enabled, the app keeps a local index in memory and refreshes it when the folder changes.
+Yo Chat prefers Firefox for HTTPS links and otherwise uses the scoped or default browser. A browser-restricted session refuses a different target. Opening a URL does not sign you in. You can choose a file in Finder or ask for it by title. With filename matching enabled, the app keeps a local index in memory and refreshes it when the folder changes.
 
 ## Make it yours
 
@@ -76,9 +76,9 @@ The **model_turn** records in **local/logs/timings.jsonl** distinguish payload p
 
 The last command uses CLI dry-run. Setup downloads and verifies Qwen3-4B Q4_K_M and llama.cpp b8500. Build creates the Mac app using the checkout's Swift toolchain. The existing editable Python installation in .venv is required. To build with another compatible Spark model run `FREEFALL_SPARK_MODEL=another-model ./scripts/assistant build`. No Spark server changes are made.
 
-The app starts its own brain on 127.0.0.1 port 18765. Freefall starts its own Whisper server on 127.0.0.1 port 18178 with the /v1/audio/transcriptions endpoint. Setup copies and verifies the installed OpenWhispr server and Whisper base model into local/. OpenWhispr remains independent on port 8178.
+The app starts its own brain on 127.0.0.1 port 18765. Freefall starts its own Whisper server on 127.0.0.1 port 18178 with the /v1/audio/transcriptions endpoint. Setup verifies the whisper.cpp v1.8.2 source and Whisper large-v3-turbo model, then builds the server locally. Say “type” followed by your text for local dictation. “Transcribe” can also trigger a configured OpenWhispr hotkey if you already use that app.
 
-The app reuses an existing Spark forward on port 8002 or runs a noninteractive SSH connection to the configured spark host, forwarding only 127.0.0.1 port 8002 to the same port on Spark. SSH requires a trusted host key and working noninteractive authentication. The supervisor retries exited processes and closes only the ones it started when the brain exits. Check local/logs/services.log for startup issues. Only visual planning and deeper reasoning need Spark. If it goes offline, local commands continue and requests that need Spark show “Unable to figure that out right now.” The app checks for recovery automatically. To run without the Spark tunnel, create an empty `local/spark-disabled` file and relaunch Yo Chat. Remove the file and relaunch to restore automatic connections. Only the OpenAI-compatible key is read from the checkout's .env for this profile. The local classifier listens on port 18179 and stays warm after the app closes until stopped or the Mac restarts. To prevent Qwen starting with Freefall, set classifier to false in settings.json and stop the service.
+Fresh installs via `./scripts/install.sh` create `local/spark-disabled`. To enable optional planning, configure SSH and the model, remove that file and relaunch. When enabled, the app reuses an existing Spark forward on port 8002 or runs a noninteractive SSH connection to the configured spark host, forwarding only 127.0.0.1 port 8002 to the same port on Spark. SSH requires a trusted host key and working noninteractive authentication. The supervisor retries exited processes and closes only the ones it started when the brain exits. Check local/logs/services.log for startup issues. Only visual planning and deeper reasoning need Spark. If it goes offline, local commands continue and requests that need Spark show “Unable to figure that out right now.” The app checks for recovery automatically. To run without the Spark tunnel, create an empty `local/spark-disabled` file and relaunch Yo Chat. Remove the file and relaunch to restore automatic connections. Only the OpenAI-compatible key is read from the checkout's .env for this profile. The local classifier listens on port 18179 and stays warm after the app closes until stopped or the Mac restarts. To prevent Qwen starting with Freefall, set classifier to false in settings.json and stop the service.
 
 The Spark receives planner requests and screen context through the tunnel. Native shortcuts do not upload frames to a planner. The app still needs local frames for safety. **local/logs/timings.jsonl** contains timings, anonymous request IDs, route labels and outcomes. Existing Freefall history, CLI diagnostics and task storage are separate and may contain text. macOS still manages app preferences and privacy permissions.
 
@@ -105,7 +105,7 @@ Progress, captions and confirmation controls stay visible when **Show pixel curs
 
 ## Speech, captions and everyday controls
 
-Hands-free mode uses the local Silero detector when a compatible OpenWhispr model is installed by setup. The copy lives in `local/models/wake`. Without it, Yo Chat uses the energy detector. Only the wake detector listens between conversational windows. For an open command, local Whisper can start after 200 ms of quiet. A preview cannot trigger an action. Speech resuming before the 500 ms endpoint invalidates the preview. Short follow-ups arriving during the last transcription are buffered for up to one second.
+Setup downloads and verifies the Silero voice detector in `local/models/wake`. Without it, Yo Chat uses the energy detector. Only the wake detector listens between conversational windows. For an open command, local Whisper can start after 200 ms of quiet. A preview cannot trigger an action. Speech resuming before the 500 ms endpoint invalidates the preview. Short follow-ups arriving during the last transcription are buffered for up to one second.
 
 The caption panel on the main display shows the preview, recognised command and progress even when the pixel cursor is hidden. It clears after four seconds without an update. Captions can be visible to people looking at your display. Use push-to-talk around other voices or music with prominent vocals.
 
@@ -139,7 +139,7 @@ One-time setup: `security add-generic-password -s yochat-durham -a fkfz62 -w` (p
 
 ### Transcribe, and press things by name
 
-- “Transcribe this” (also “start dictation”, “dictate”) sends OpenWhispr's own dictation hotkey, read from its settings (currently Fn+F5, tap mode). It keeps listening until you press the hotkey or OpenWhispr's button again. While it runs, hands-free listening can hear what you dictate, so use push-to-talk for commands.
+- Say “type” followed by your text to dictate with local Whisper. “Transcribe this” shows that instruction unless you have configured an OpenWhispr hotkey, in which case it sends the shortcut.
 - “Click applied security”, “open the applied security module” or “select grades” look the name up in the shared app's accessibility table with no model: first the whole name, then every word you said appearing in one name. One match is pressed. Several different names produce a short list to choose from. Several things with the same name, or a page too large for the table, go to the screen model as before.
 
 ### Clicking text on screen (OCR fallback)
@@ -159,7 +159,7 @@ Try it without clicking: `./scripts/assistant ocr find applied security` prints 
 ### Put a window on another monitor, and chain transcribing
 
 - “Open Claude on the second monitor”, “open Obsidian on my other screen”, “move this window to the left display”: opens the app if needed, then moves and fits its front window inside that display. Displays are chosen as second/other/external (the first non-main display), main/primary, left/right or third. It needs Accessibility, and it says so if the move is refused.
-- “Open Obsidian and transcribe this” opens the app, then starts OpenWhispr dictation. Any recognised “open …” can be followed by “transcribe this”.
+- “Open Obsidian and transcribe this” opens the app, then shows the local dictation prompt or sends your configured OpenWhispr shortcut. Any recognised “open …” can be followed by “transcribe this”.
 
 Placing works for anything you can “open”: apps (“open Claude on the second monitor”), your saved sites (“open reels on the second monitor”, “open TikTok on the other screen”) and folders (“open the music folder on the left display”). A site opens in a new Firefox window so only that site moves. “Open Blackboard on the second monitor” signs in first, where the fixed click positions are valid, then moves the window. You can chain up to four clauses in one breath: “open Blackboard and open reels on the second monitor” opens Blackboard (and signs in), then opens Reels in a new window on the second display. At least one clause must name a display; anything else in the chain that is not an “open …” goes to the screen model instead.
 

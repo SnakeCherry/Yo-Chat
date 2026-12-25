@@ -71,8 +71,9 @@ import Testing
             #expect(opens.calls.last?.0 == .link(url: url, browser: firefox))
         }
         drive.firefoxURL = { nil }
-        #expect(!drive.execute(.open(target: "https://mail.google.com/mail/u/0/"), mapping: nil).ok)
-        #expect(opens.calls.count == 2)
+        let gmail = try #require(URL(string: "https://mail.google.com/mail/u/0/"))
+        #expect(drive.execute(.open(target: gmail.absoluteString), mapping: nil).ok)
+        #expect(opens.calls.last?.0 == .link(url: gmail, browser: nil))
     }
 
     @Test func webAndDraftUseOnlyTheWorkspace() throws {

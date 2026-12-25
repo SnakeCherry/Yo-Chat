@@ -10,7 +10,6 @@ import socket
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 from . import ROOT, SOURCE
 
@@ -19,16 +18,6 @@ BASE = ROOT / "models/whisper-turbo/ggml-large-v3-turbo.bin"
 SPEECH_PORT = 18178
 SPARK_PORT = 8002
 SPEECH_URL = f"http://127.0.0.1:{SPEECH_PORT}/v1"
-WHISPER_SOURCES = {
-    WHISPER: (
-        Path("/Applications/OpenWhispr.app/Contents/Resources/bin/whisper-server-darwin-arm64"),
-        "4050bbda7cec9f2b96b5761e7c709fa3d71cc4e4200bf4d8dabdabdf01b8ea7b",
-    ),
-    BASE: (
-        Path.home() / ".cache/openwhispr/whisper-models/ggml-large-v3-turbo.bin",
-        "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
-    ),
-}
 
 
 def listening(port):
@@ -51,6 +40,7 @@ def commands():
             str(SPEECH_PORT),
             "--inference-path",
             "/v1/audio/transcriptions",
+            "--no-context",
             "--language",
             "en",
             # Keep app names in the router. A list prompt can suppress

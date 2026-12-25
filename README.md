@@ -9,12 +9,12 @@
   <a href="LICENSE">MIT license</a>
 </p>
 
-**Yo Chat** is my very own JARVIS. I shout Yo Chat + instruction, and it does it for me. It's optimised for Apple Silicon Macs, and everything runs offline. 
+**Yo Chat** is my very own JARVIS. I shout Yo Chat + instruction, and it does it for me. It's optimised for Apple Silicon Macs, and speech recognition and local commands run offline.
 
 > **“Yo Chat, open the browser.”**<br>
-> Firefox opens.<br>
+> Firefox opens, or Safari on a fresh install without Firefox.<br>
 > **“Open Gmail.”**<br>
-> Your inbox opens in Firefox.<br>
+> Your inbox opens in the browser.<br>
 > **Yo Chat, play "The Cure"**<br>
 > Olivia Rodrigo starts playing
 
@@ -34,20 +34,17 @@ It goes macOS -> Qwen (small) -> Qwen (large on Spark), depending on how complic
 
 The assistant is a **source preview** on `main`. The upstream Freefall release has a different feature set.
 
-You’ll need macOS 14 or later on Apple silicon, Swift 6 command-line tools, Python 3.12 or 3.13 and `uv`. Setup currently expects a compatible OpenWhispr installation with the Whisper large-v3-turbo model downloaded. It checks both files against [pinned checksums](https://github.com/SnakeCherry/Yo-Chat/blob/main/src/freefall/assistant/services.py).
+Use an Apple silicon Mac with macOS 14 or later, Swift 6 Command Line Tools (`xcode-select --install`) and [uv](https://docs.astral.sh/uv/). Allow several GB for the models and build files. The first install needs internet access. You don’t need OpenWhispr, Spark, an API key or a separate Python or CMake installation.
 
 ```sh
 git clone --branch main https://github.com/SnakeCherry/Yo-Chat.git
 cd Yo-Chat
-./scripts/install.sh --brain
-./scripts/assistant setup
-./scripts/assistant build
-open local/YoChat.app
+./scripts/install.sh --open
 ```
 
-The app appears as **YoChat.app** in Finder and macOS permissions. After setup, open it directly. It starts Whisper and the local classifier and tries to connect to the SSH host `spark`. For visual tasks, follow the [Spark setup notes](https://github.com/SnakeCherry/Yo-Chat/blob/main/ASSISTANT.md#manage-from-the-freefall-folder).
+The installer downloads and verifies the models, builds whisper.cpp and creates `local/YoChat.app`. Keep the checkout in place because the app uses its virtual environment and models. Grant microphone access for voice input and follow the macOS prompts for Accessibility and Screen Recording. Try **Control-Space** and say **“Open Safari”**. Say **“Type hello world”** to dictate into a focused text field.
 
-Start in **Dry Run** to see what the assistant would do. Choose **Drive** when you want it to control the foreground app.
+Fresh installs run locally. For optional visual planning, follow the [Spark setup notes](ASSISTANT.md#manage-from-the-freefall-folder). Apps you ask Yo Chat to open must be installed. Web services require internet access. Start in **Dry Run** to see what the assistant would do. Choose **Drive** when you want it to control the foreground app.
 
 ## Teach it your vocabulary
 

@@ -925,8 +925,7 @@ public final class Executor {
                     }
                     browser = app
                 }
-                if assistantFirefox && url.scheme?.lowercased() == "https" {
-                    guard let firefox = firefoxURL() else { return fail("open_not_found") }
+                if assistantFirefox, url.scheme?.lowercased() == "https", let firefox = firefoxURL() {
                     if let scoped = browser, scoped.standardizedFileURL != firefox.standardizedFileURL {
                         return fail("off_target_app")
                     }

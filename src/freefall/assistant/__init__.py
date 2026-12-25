@@ -56,6 +56,9 @@ TRANSCRIBE = re.compile(
 OPENWHISPR_ENV = Path.home() / "Library/Application Support/open-whispr/.env"
 
 
+DICTATION_HINT = "Say “type” followed by the words you want to dictate."
+
+
 def dictation_keys():
     """OpenWhispr's own dictation hotkey, so this follows it if you change it there."""
     try:
@@ -66,7 +69,7 @@ def dictation_keys():
                     return tuple(keys)
     except (OSError, ValueError):
         pass
-    return ("fn", "f5")
+    return None
 
 
 def norm(s):
@@ -368,7 +371,7 @@ class Router:
     def step(self, part):
         """One clause of a chained request: a recognised shortcut, or starting dictation."""
         if TRANSCRIBE.fullmatch(part):
-            return instant.Intent("press", keys=dictation_keys())
+            return self.voice_action(part)
         known = self.shortcut(self.expand(part))
         if known:
             return known
@@ -397,8 +400,9 @@ class Router:
         if found := quick.keys(request):
             return found
         if TRANSCRIBE.fullmatch(request.strip()):
-            # OpenWhispr is in tap mode: one press starts it and it runs until you press the button again.
-            return instant.Intent("press", keys=dictation_keys())
+            if keys := dictation_keys():
+                return instant.Intent("press", keys=keys)
+            return instant.Intent("clarify", text=DICTATION_HINT)
         if re.fullmatch(r"(?:please )?close (?:the )?(?:terminal|kitty|kittie)(?: window)?[.!?]*", request, re.I):
             return instant.Intent("close_window", text="kitty")
         if re.fullmatch(
@@ -435,6 +439,11 @@ class Router:
         if 2 <= len(parts) <= 4 and all(p.strip() for p in parts):
             steps = tuple(self.step(part.strip()) for part in parts)
             if all(steps):
+                # A missing dictation hotkey is a prompt, never an executable step.
+                if any(step.kind == "clarify" for step in steps[:-1]):
+                    return instant.Intent("clarify", text=DICTATION_HINT)
+                if steps[-1].kind == "clarify":
+                    return instant.Intent("sequence", steps=steps[:-1], text=DICTATION_HINT)
                 return instant.Intent("sequence", steps=steps)
         return None
 

@@ -1,13 +1,13 @@
 #!/bin/sh
 # From a fresh clone to a working YoChat.app in one command.
 #
-#   scripts/install.sh            Python brain in .venv + YoChat.app (release build)
+#   scripts/install.sh            standalone Yo Chat with local speech and routing (Apple silicon)
 #   scripts/install.sh --debug    faster debug build of the app
 #   scripts/install.sh --brain    only the Python brain (no Swift build)
 #   scripts/install.sh --open     open YoChat.app when done
 #
-# Needs macOS 14+, the Command Line Tools (Swift 6) and Python 3.11+ (or uv,
-# which fetches Python for you). Installs pinned dependencies only, into
+# Needs macOS 14+, Apple silicon, Swift 6 Command Line Tools and uv.
+# Downloads the models into local/ and installs Python dependencies in
 # .venv inside this folder. Writes one small file that tells the app where
 # its brain lives: ~/Library/Application Support/Freefall/brain.json.
 # Nothing is installed system-wide and no key is asked for here.
@@ -16,11 +16,12 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 APP_BUILD=1
+STANDALONE=1
 OPEN=0
 for arg in "$@"; do
   case "$arg" in
-    --debug) FREEFALL_CONFIG=debug; export FREEFALL_CONFIG ;;
-    --brain) APP_BUILD=0 ;;
+    --debug) STANDALONE=0; FREEFALL_CONFIG=debug; export FREEFALL_CONFIG ;;
+    --brain) APP_BUILD=0; STANDALONE=0 ;;
     --open) OPEN=1 ;;
     -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg (see --help)"; exit 2 ;;
@@ -39,6 +40,15 @@ MACOS_MAJOR=$(sw_vers -productVersion | cut -d. -f1)
 step "Python brain (.venv)"
 VENV="$ROOT/.venv"
 UV="$(command -v uv || true)"
+if [ "$STANDALONE" = 1 ]; then
+  [ "$(uname -m)" = arm64 ] || fail "Yo Chat requires Apple silicon."
+  [ -n "$UV" ] || UV="$HOME/.local/bin/uv"
+  [ -x "$UV" ] || fail "Install uv from https://docs.astral.sh/uv/ and retry."
+  if [ ! -x "$VENV/bin/python" ]; then
+    "$UV" venv --python 3.13 "$VENV"
+  fi
+  "$VENV/bin/python" -c 'import sys; sys.exit(sys.version_info[:2] not in ((3,12), (3,13)))' || fail "Use Python 3.12 or 3.13 in .venv."
+fi
 pick_python() {
   for name in python3.13 python3.12 python3.11 python3; do
     p="$(command -v "$name" || true)"
@@ -76,6 +86,24 @@ fi
 "$VENV/bin/python" -m freefall.cli --version >/dev/null || fail "the brain did not import; see the pip output above"
 echo "    brain installed (pinned dependencies)"
 
+# ---------------------------------------------------------------- Swift app
+if [ "$APP_BUILD" = 1 ]; then
+  step "YoChat.app (Swift)"
+  command -v swift >/dev/null 2>&1 || fail "Swift is missing. Install the Command Line Tools: xcode-select --install"
+  SWIFT_VERSION=$(swift --version 2>/dev/null | sed -n 's/.*Swift version \([0-9]*\)\..*/\1/p' | head -1)
+  [ "${SWIFT_VERSION:-0}" -ge 6 ] || fail "Swift 6 or newer is needed (found: $(swift --version 2>&1 | head -1)). Update the Command Line Tools."
+  if [ "$STANDALONE" = 1 ]; then
+    if [ ! -e "$ROOT/local/config/settings.json" ]; then
+      mkdir -p "$ROOT/local"
+      touch "$ROOT/local/spark-disabled"
+    fi
+    "$ROOT/scripts/assistant" setup
+    "$ROOT/scripts/assistant-build"
+  else
+    "$ROOT/app/scripts/bundle.sh"
+  fi
+fi
+
 # Tell the app where its brain is. Paths only, never keys.
 SUPPORT="$HOME/Library/Application Support/Freefall"
 mkdir -p "$SUPPORT"
@@ -83,27 +111,16 @@ mkdir -p "$SUPPORT"
   "$VENV/bin/python" "$ROOT" "$SUPPORT/brain.json"
 echo "    recorded in $SUPPORT/brain.json"
 
-# ---------------------------------------------------------------- Swift app
-if [ "$APP_BUILD" = 1 ]; then
-  step "YoChat.app (Swift)"
-  command -v swift >/dev/null 2>&1 || fail "Swift is missing. Install the Command Line Tools: xcode-select --install"
-  SWIFT_VERSION=$(swift --version 2>/dev/null | sed -n 's/.*Swift version \([0-9]*\)\..*/\1/p' | head -1)
-  [ "${SWIFT_VERSION:-0}" -ge 6 ] || fail "Swift 6 or newer is needed (found: $(swift --version 2>&1 | head -1)). Update the Command Line Tools."
-  if [ -L "$ROOT/app/build/YoChat.app" ] && [ "$(readlink "$ROOT/app/build/YoChat.app")" = "../../local/YoChat.app" ]; then
-    "$ROOT/scripts/assistant-build"
-  else
-    "$ROOT/app/scripts/bundle.sh"
-  fi
-fi
-
 # ---------------------------------------------------------------- done
 END=$(date +%s)
 step "Ready in $((END - START)) s"
 if [ "$APP_BUILD" = 1 ]; then
-  echo "    open app/build/YoChat.app     the app starts its brain by itself"
+  APP="$ROOT/app/build/YoChat.app"
+  if [ "$STANDALONE" = 1 ]; then APP="$ROOT/local/YoChat.app"; fi
+  printf '    open "%s"\n' "$APP"
 fi
 echo "    make doctor                     check permissions and keys, with fixes in plain words"
 echo "    make brain                      run the brain by hand (for the CLI or another client)"
 if [ "$OPEN" = 1 ] && [ "$APP_BUILD" = 1 ]; then
-  open "$ROOT/app/build/YoChat.app"
+  open "$APP"
 fi

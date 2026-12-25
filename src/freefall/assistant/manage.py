@@ -10,11 +10,12 @@ import signal
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 
 from . import ROOT, PORT, load, music, spark_environment
-from .services import WHISPER_SOURCES, launch
+from .services import BASE, WHISPER, launch
 
 ENGINE = ROOT / "engines/llama.cpp"
 SERVER = ENGINE / "llama-b8500/llama-server"
@@ -22,7 +23,22 @@ MODEL = ROOT / "models/qwen3-4b/model.gguf"
 PID = ROOT / "runtime/router.pid"
 ARCHIVE = ROOT / "cache/llama.tar.gz"
 WAKE = ROOT / "cache/wake.tar.bz2"
+WHISPER_ARCHIVE = ROOT / "cache/whisper.tar.gz"
+SILERO = ROOT / "models/wake/silero_vad.onnx"
+SILERO_HASH = "2623a2953f6ff3d2c1e61740c6cdb7168133479b267dfef114a4a3cc5bdd788f"
 FILES = {
+    WHISPER_ARCHIVE: (
+        "https://codeload.github.com/ggml-org/whisper.cpp/tar.gz/refs/tags/v1.8.2",
+        "bcee25589bb8052d9e155369f6759a05729a2022d2a8085c1aa4345108523077",
+    ),
+    BASE: (
+        "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo.bin",
+        "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+    ),
+    SILERO: (
+        "https://raw.githubusercontent.com/snakers4/silero-vad/v5.1.2/src/silero_vad/data/silero_vad.onnx",
+        SILERO_HASH,
+    ),
     WAKE: (
         "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2",
         "f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a",
@@ -44,20 +60,33 @@ def verify(path, digest):
             raise SystemExit(f"Checksum mismatch for {path}")
 
 
-SILERO = ROOT / "models/wake/silero_vad.onnx"
-SILERO_SOURCE = Path("/Applications/OpenWhispr.app/Contents/Resources/bin/diarization-models/silero_vad.onnx")
-SILERO_HASH = "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"
-
-
-def install_silero():
-    if not SILERO.exists():
-        if not SILERO_SOURCE.exists() or hashlib.sha256(SILERO_SOURCE.read_bytes()).hexdigest() != SILERO_HASH:
-            print("Compatible Silero model unavailable. Using energy detection.")
-            return False
-        SILERO.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(SILERO_SOURCE, SILERO)
-    verify(SILERO, SILERO_HASH)
-    return True
+def install_whisper():
+    # Static linking and embedded Metal shaders keep the server independent of the build directory.
+    manifest = ROOT / "versions.json"
+    if WHISPER.is_file() and os.access(WHISPER, os.X_OK) and manifest.is_file():
+        versions = json.loads(manifest.read_text())
+        if (versions.get(WHISPER_ARCHIVE.name, {}).get("sha256") == FILES[WHISPER_ARCHIVE][1]
+                and versions.get(WHISPER.name, {}).get("sha256") == hashlib.sha256(WHISPER.read_bytes()).hexdigest()):
+            return
+    cmake = Path(sys.executable).parent / "cmake"
+    if not cmake.exists():
+        uv = shutil.which("uv") or os.path.expanduser("~/.local/bin/uv")
+        subprocess.run([uv, "pip", "install", "--python", sys.executable, "cmake==3.31.6"], check=True)
+    with tempfile.TemporaryDirectory(dir=ROOT / "cache/tmp") as tmp:
+        with tarfile.open(WHISPER_ARCHIVE) as archive:
+            archive.extractall(tmp, filter="data")
+        source = Path(tmp) / "whisper.cpp-1.8.2"
+        build = Path(tmp) / "build"
+        subprocess.run([
+            cmake, "-S", source, "-B", build, "-DCMAKE_BUILD_TYPE=Release",
+            "-DBUILD_SHARED_LIBS=OFF", "-DGGML_METAL_EMBED_LIBRARY=ON",
+            "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_SERVER=ON",
+        ], check=True)
+        subprocess.run([cmake, "--build", build, "--target", "whisper-server", "--parallel", "4"], check=True)
+        server = build / "bin/whisper-server"
+        subprocess.run([server, "--help"], check=True, capture_output=True)
+        WHISPER.parent.mkdir(parents=True, exist_ok=True)
+        server.replace(WHISPER)
 
 
 def install_wake():
@@ -100,35 +129,39 @@ def setup():
         (ROOT / folder).mkdir(parents=True, exist_ok=True)
     for default in (ROOT.parent / "scripts/assistant-defaults").glob("*.json"):
         if not (ROOT / "config" / default.name).exists():
-            shutil.copy(default, ROOT / "config")
+            dest = ROOT / "config" / default.name
+            if default.name == "aliases.json" and not any(
+                (folder / "Firefox.app").exists() for folder in (Path("/Applications"), Path.home() / "Applications")
+            ):
+                aliases = json.loads(default.read_text())
+                aliases["applications"]["Firefox"].remove("browser")
+                aliases["applications"]["Safari"] = ["browser"]
+                dest.write_text(json.dumps(aliases, indent=2) + "\n")
+            else:
+                shutil.copy(default, dest)
     from .lexicon import install
     install(ROOT)
     load(ROOT)
     for path, (url, digest) in FILES.items():
-        if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Replace only the known previous Silero version on upgrades.
+        legacy = (path == SILERO and path.exists() and hashlib.sha256(path.read_bytes()).hexdigest()
+                  == "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6")
+        if not path.exists() or legacy:
             part = path.with_suffix(path.suffix + ".part")
             subprocess.run(["curl", "-q", "--proto", "=https", "-fSL", "--retry", "2", "-o", part, url], check=True)
             verify(part, digest)
             part.replace(path)
         else:
             verify(path, digest)
-    for dest, (source, digest) in WHISPER_SOURCES.items():
-        if not dest.exists():
-            verify(source, digest)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(source, dest)
-        verify(dest, digest)
+    install_whisper()
     if not SERVER.exists():
         with tarfile.open(ARCHIVE) as archive:
             archive.extractall(ENGINE, filter="data")
     install_wake()
     versions = {p.name: {"url": u, "sha256": h} for p, (u, h) in FILES.items()}
     versions["sherpa-onnx"] = "2.0.4"
-    if install_silero():
-        versions[SILERO.name] = {"source": "OpenWhispr local installation", "sha256": SILERO_HASH}
-    versions.update(
-        {p.name: {"source": "OpenWhispr local installation", "sha256": h} for p, (_, h) in WHISPER_SOURCES.items()}
-    )
+    versions[WHISPER.name] = {"built_from": WHISPER_ARCHIVE.name, "sha256": hashlib.sha256(WHISPER.read_bytes()).hexdigest()}
     (ROOT / "versions.json").write_text(json.dumps(versions, indent=2))
     (ROOT / "disabled").unlink(missing_ok=True)
     print("Verified Qwen3-4B Q4_K_M, llama.cpp b8500, Whisper and ggml-large-v3-turbo")
