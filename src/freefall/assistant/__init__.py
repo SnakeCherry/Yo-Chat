@@ -65,7 +65,7 @@ def dictation_keys():
                     return tuple(keys)
     except (OSError, ValueError):
         pass
-    return ("fn", "f5")
+    return None
 
 
 def norm(s):
@@ -347,8 +347,9 @@ class Router:
                     instant.Intent("pause_media"), instant.Intent("press", keys=(volume.split()[1],))
                 ))
         if TRANSCRIBE.fullmatch(request.strip()):
-            # OpenWhispr is in tap mode: one press starts it and it runs until you press the button again.
-            return instant.Intent("press", keys=dictation_keys())
+            if keys := dictation_keys():
+                return instant.Intent("press", keys=keys)
+            return instant.Intent("clarify", text="Say “type” followed by the words you want to dictate.")
         if re.fullmatch(r"(?:please )?close (?:the )?(?:terminal|kitty|kittie)(?: window)?[.!?]*", request, re.I):
             return instant.Intent("close_window", text="kitty")
         if re.fullmatch(r"(?:please )?close (?:this|the current|the front|current) (?:window|app|application)[.!?]*", request, re.I):

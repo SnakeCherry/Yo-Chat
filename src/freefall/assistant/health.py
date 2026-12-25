@@ -88,7 +88,8 @@ def check(port, entry, model, key):
                 return "ready" if any(m.get("id") == model for m in r.json()["data"]) else "wrong model"
             if client.get(base + "/health").json().get("status") != "ok":
                 return "starting"
-            if port == SPEECH_PORT and "/v1/audio/transcriptions" not in client.get(base + "/").text:
+            # Upstream serves a static home page. Check the configured endpoint directly.
+            if port == SPEECH_PORT and not client.options(base + "/v1/audio/transcriptions").is_success:
                 return "wrong route"
             return "ready"
     except (httpx.HTTPError, ValueError, AttributeError, KeyError, TypeError, OSError, subprocess.SubprocessError):

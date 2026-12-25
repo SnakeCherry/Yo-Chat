@@ -11,7 +11,8 @@ from freefall.assistant import services as svc, spark_environment
 from freefall.audio.stt import LocalWhisper
 
 
-def test_launch_only_what_is_missing(monkeypatch):
+def test_launch_only_what_is_missing(monkeypatch, tmp_path):
+    monkeypatch.setattr(svc, "ROOT", tmp_path)
     available = {svc.SPARK_PORT}
     monkeypatch.setattr(svc, "listening", available.__contains__)
     spawn = Mock(side_effect=lambda *a, **kw: Mock(poll=Mock(return_value=None)))
@@ -137,3 +138,20 @@ def test_hung_spark_does_not_delay_local_refresh(monkeypatch, tmp_path):
             await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(go())
+
+
+def test_upstream_whisper_health_uses_inference_route(monkeypatch):
+    from freefall.assistant import health
+
+    monkeypatch.setattr(health, "owns", lambda *args: True)
+    client = Mock()
+    client.get.return_value.json.return_value = {"status": "ok"}
+    client.options.return_value.is_success = True
+    factory = Mock()
+    factory.return_value.__enter__ = Mock(return_value=client)
+    factory.return_value.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(health.httpx, "Client", factory)
+    assert health.check(svc.SPEECH_PORT, None, "", None) == "ready"
+    client.options.assert_called_once_with(svc.SPEECH_URL + "/audio/transcriptions")
+    client.options.return_value.is_success = False
+    assert health.check(svc.SPEECH_PORT, None, "", None) == "wrong route"

@@ -79,6 +79,14 @@ def test_reload(router, caplog):
     assert assistant.current(cfg, "macos") is after and "unchanged" in caplog.text
 
 
+def test_standalone_dictation(router, monkeypatch, tmp_path):
+    monkeypatch.setattr(assistant, "OPENWHISPR_ENV", tmp_path / "missing")
+    hint, route, _ = asyncio.run(router.route("transcribe"))
+    assert route == "Native" and hint.kind == "clarify" and "type" in hint.text
+    action, route, _ = asyncio.run(router.route("type hello world"))
+    assert route == "Native" and action.kind == "type" and action.text == "hello world"
+
+
 def test_preserve_text(router):
     assert router.strip("ChatGPT") == "ChatGPT"
     intent, _, _ = asyncio.run(router.route("Type Chat, open Safari"))
