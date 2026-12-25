@@ -11,17 +11,27 @@ final class SocialCountdown: ObservableObject {
     private var timer: Timer?
     private var deadline = Date()
     private var finished = false
+    private var presence = TabPresence()
+    private var tab: AXNode?
 
     nonisolated static func remaining(_ interval: TimeInterval) -> String {
         let seconds = Int(ceil(interval))
         return seconds > 0 ? String(format: "%d:%02d", seconds / 60, seconds % 60) : "Time’s up"
     }
 
-    func start(_ name: String) {
+    /// `at` is the top-left corner (Quartz points) of the display the site is on.
+    func start(_ name: String, at: CGPoint? = nil) {
         dismiss()
-        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        let chosen = NSScreen.screens.first { screen in
+            let key = NSDeviceDescriptionKey("NSScreenNumber")
+            guard let id = screen.deviceDescription[key] as? CGDirectDisplayID else { return false }
+            return CGDisplayBounds(id).origin == at
+        }
+        guard let screen = chosen ?? NSScreen.main ?? NSScreen.screens.first else { return }
         site = name
         finished = false
+        presence = TabPresence()
+        tab = nil
         deadline = Date().addingTimeInterval(300)
         label = Self.remaining(300)
         let area = screen.visibleFrame
@@ -45,7 +55,35 @@ final class SocialCountdown: ObservableObject {
         timer = tick
     }
 
+    /// Is the Reels or TikTok tab still there? Holding the tab found last time
+    /// keeps this to one call a second, and it stays valid on another Space.
+    private func tabClosed() -> Bool {
+        guard let firefox = NSRunningApplication
+            .runningApplications(withBundleIdentifier: "org.mozilla.firefox").first
+        else { return presence.update(running: false, open: false) }
+        let needle = site == "TikTok" ? "tiktok" : "instagram"
+        let matches = { (node: AXNode) in node.title.lowercased().contains(needle) }
+        if tab.map(matches) != true {
+            tab = Self.findTab(AXNode.application(pid: firefox.processIdentifier).allWindows, matches)
+        }
+        return presence.update(running: true, open: tab != nil)
+    }
+
+    /// Looks through the tab strips and window titles, never inside web pages.
+    private static func findTab(_ windows: [AXNode], _ matches: (AXNode) -> Bool) -> AXNode? {
+        var stack = windows
+        var seen = 0
+        while let node = stack.popLast(), seen < 600 {
+            seen += 1
+            let role = node.role
+            if ["AXWindow", "AXRadioButton", "AXTab"].contains(role), matches(node) { return node }
+            if role != "AXWebArea" { stack.append(contentsOf: node.children) }
+        }
+        return nil
+    }
+
     private func update() {
+        if tabClosed() { return dismiss() }
         let left = deadline.timeIntervalSinceNow
         if finished {
             if left <= -10 { dismiss() }
@@ -63,6 +101,28 @@ final class SocialCountdown: ObservableObject {
         timer = nil
         panel?.orderOut(nil)
         panel = nil
+        tab = nil
+    }
+}
+
+/// Decides when the timer's site has been closed.
+struct TabPresence {
+    private var ran = false
+    private var seen = false
+    private var misses = 0
+
+    /// True once Firefox has quit, or a tab that was there has been missing for
+    /// three checks. A tab never found (still loading) does not count as closed.
+    mutating func update(running: Bool, open: Bool) -> Bool {
+        guard running else { return ran }
+        ran = true
+        if open {
+            seen = true
+            misses = 0
+        } else if seen {
+            misses += 1
+        }
+        return misses >= 3
     }
 }
 

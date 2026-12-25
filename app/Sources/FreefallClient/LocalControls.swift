@@ -289,6 +289,17 @@ extension Executor {
         app.isActive && !app.isHidden && (w.attr(kAXMinimizedAttribute) as? Bool) == false
           && Self.focusedWindow(app).map { CFEqual($0.element, w.element) } == true
       }
+    case "minimise" where (w.attr("AXFullScreen") as? Bool) == true:
+      guard valid(), w.set("AXFullScreen", kCFBooleanFalse) else {
+        run.finish(fail)
+        return
+      }
+      verify = {
+        guard (w.attr("AXFullScreen") as? Bool) == false else { return false }
+        if (w.attr(kAXMinimizedAttribute) as? Bool) == true { return true }
+        _ = w.set(kAXMinimizedAttribute, kCFBooleanTrue)  // ignored until the animation ends
+        return false
+      }
     case "minimise", "fullscreen", "unfull":
       let attr = op == "minimise" ? kAXMinimizedAttribute : "AXFullScreen"
       let flag = op != "unfull"
@@ -339,7 +350,7 @@ extension Executor {
       return
     }
     run.poll(
-      2,
+      op == "minimise" ? 5 : 2,
       check: {
         guard verify() else { return nil }
         self.recentControl = op == "close" ? nil : (app, w, self.clock.now() + 15)

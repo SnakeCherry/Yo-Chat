@@ -1607,6 +1607,15 @@ class SafetyGate:
         v = self.rule_check(cmd, held)
         if v is not None and v.action == "deny":
             return v
+        # The spoken "pause" command: the Mac app carries this Space out by pressing a Pause button in a
+        # browser or media player, or refuses. No key is typed, so there is nothing to score.
+        if (v is None and getattr(self, "window_action", None) == "pause" and cmd.verb == "press"
+                and list(cmd.args["keys"]) == ["space"] and not (self.held_keys(held) or self.mouse_held(held))):
+            return Verdict("allow", "pause button")
+        # A volume key on its own can only change the volume, so it needs no score.
+        if (v is None and cmd.verb == "press" and list(cmd.args["keys"]) in (["volumeup"], ["volumedown"])
+                and not (self.held_keys(held) or self.mouse_held(held))):
+            return Verdict("allow", "volume key")
         if v is None and self.needs_risk_check(cmd, held):
             why = self.fast_allow(cmd, held) if allow_fast else None
             if why is not None:

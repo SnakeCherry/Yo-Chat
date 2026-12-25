@@ -774,7 +774,12 @@ public final class Executor {
             let mediaApps = ["com.apple.Music", "com.apple.QuickTimePlayerX", "com.spotify.client", "org.videolan.vlc",
                              "com.colliderli.iina", "org.mozilla.firefox", "com.apple.Safari", "com.google.Chrome"]
             guard mediaApps.contains(app.bundleIdentifier ?? "") else { return failure }
-            button = window.first(maxNodes: 500) { node in
+            // YouTube first: its player sits deep in the page and names the button several ways.
+            let web = window.first(maxNodes: 400, where: { $0.role == "AXWebArea" && Self.youtubePage($0) != nil })
+            let player = web.flatMap {
+                Self.playerButton($0, ["pause (k)", "pause (space)", "pause keyboard shortcut k"])
+            }
+            button = player ?? window.first(maxNodes: 1500) { node in
                 guard node.role == "AXButton", node.enabled else { return false }
                 return [node.title, node.label].contains { ["pause", "pause (k)", "pause playback"].contains($0.lowercased()) }
             }
@@ -969,7 +974,7 @@ public final class Executor {
         if let err = performOpen(target, mode == .drive) { return fail(err) }
         if assistantFirefox, case .link(let url, _) = target {
             switch url.absoluteString {
-            case "https://www.instagram.com/": startSocialTimer("Reels")
+            case "https://www.instagram.com/reels/": startSocialTimer("Reels")
             case "https://www.tiktok.com/": startSocialTimer("TikTok")
             default: break
             }

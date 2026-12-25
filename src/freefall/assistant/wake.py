@@ -10,7 +10,7 @@ import re
 import sys
 import time
 
-from . import ROOT, current
+from . import ROOT, current, ocr
 from .services import SPEECH_URL
 from ..audio.vad import EnergyVAD
 from ..audio.utterance import clean_transcript, is_stop
@@ -200,6 +200,9 @@ def load_speech_detector():
         return None
 
 
+BOOST_TARGET, BOOST_MAX = 0.4, 20.0
+
+
 class Detector:
     def __init__(self, phrase="Yo Chat"):
         path = str(ROOT / "modules/wake")
@@ -227,16 +230,25 @@ class Detector:
 
     def reset(self):
         self.stream = self.model.create_stream()
+        self.boosted, self.peak = self.model.create_stream(), 0.0
         # Supply leading context even if speech begins in the very first chunk.
         self.hit(bytes(24000))
 
     def hit(self, pcm):
-        k, s = self.model, self.stream
-        s.accept_waveform(24000, self.np.frombuffer(pcm, dtype="<i2").astype(self.np.float32) / 32768)
-        while k.is_ready(s):
-            k.decode_stream(s)
-            if k.get_result(s) == self.keyword:
-                return True
+        """Listen twice: to the audio as it is, and turned up. The spotter misses quiet speech almost entirely,
+        while turning everything up loses a few normal-volume hits, so either one waking counts."""
+        np = self.np
+        raw = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
+        self.peak = max(float(np.abs(raw).max(initial=0.0)), self.peak * 0.98)
+        gain = min(BOOST_MAX, max(1.0, BOOST_TARGET / (self.peak + 1e-9)))
+        loud = np.clip(raw * gain, -1, 1).astype(np.float32)
+        k = self.model
+        for stream, audio in ((self.stream, raw), (self.boosted, loud)):
+            stream.accept_waveform(24000, audio)
+            while k.is_ready(stream):
+                k.decode_stream(stream)
+                if k.get_result(stream) == self.keyword:
+                    return True
         return False
 
 
@@ -445,6 +457,10 @@ class HandsFree:
         if not self.window or not self.allowed() or not router:
             return False
         action = interpret(router, text, first, replying=replying)
+        # A bare "1" answers the numbered badges; on its own it is not a command.
+        picks = getattr(self.s, "picks", None)
+        if action != "stop" and picks and picks.waiting and ocr.number(router.strip(text)) is not None:
+            action = "command"
         if action == "stop":
             await self.s.stop()
             return False

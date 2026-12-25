@@ -214,6 +214,8 @@ def match(router, request, browser, front):
     if s in ("exit fullscreen", "exit full screen", "leave full screen"):
         s = "unfull this"
     s = re.sub(r"^mini mise ", "minimise ", s)
+    if re.fullmatch(r"(?:minimise|unfull screen) (?:(?:the|this) )?video", s):
+        s = "unfull this"
     s = re.sub(r"^maxi mise ", "maximise ", s)
     s = re.sub(r"^(?:focus|bring up|show me) ", "switch to ", s)
     s = re.sub(r"^start ", "launch ", s)

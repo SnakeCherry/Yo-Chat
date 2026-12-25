@@ -134,12 +134,14 @@ def test_ocr_clicks_the_centre_of_a_unique_phrase():
     assert ocr.plan(SCREEN, "click applied security") == ("click", 165, 107, "Applied Security")
 
 
-def test_ocr_prefers_whole_line_and_reports_ambiguity():
+def test_ocr_offers_every_place_the_phrase_appears():
     two = {"lines": SCREEN["lines"] + [{"line": "Applied Security", "words": [word("Applied", 100, 700), word("Security", 170, 700)]}]}
-    assert ocr.plan(two, "click applied security")[0] == "say"
+    assert [m["y"] for m in ocr.plan(two, "click applied security")[2]] == [107, 707]
     inside = {"lines": [{"line": "COMP3562 Applied Security 2025", "words": [word("COMP3562", 10), word("Applied", 100), word("Security", 170), word("2025", 240)]},
                         {"line": "Applied Security", "words": [word("Applied", 100, 300), word("Security", 170, 300)]}]}
-    assert ocr.plan(inside, "click applied security")[:1] == ("click",) and ocr.plan(inside, "click applied security")[2] == 307
+    # a mention inside a longer line is offered too; the unattended sign-in still takes only the whole line
+    assert [m["y"] for m in ocr.plan(inside, "click on applied security")[2]] == [107, 307]
+    assert [m[2] for m in ocr.matches(inside, "applied security")] == [307]
 
 
 def test_ocr_never_clicks_risky_or_compound_or_missing_text():
@@ -414,3 +416,117 @@ def test_close_photo_booth_and_its_mishearings():
     assert p.heard("play photograph") == "play photograph"
     for phrase in ("close this window", "close photos", "close photoshop"):
         assert not p.CLOSE.fullmatch(p.heard(phrase)), phrase
+
+
+def test_blackboard_inside_a_longer_request_is_found_and_opened_last():
+    from types import SimpleNamespace as S
+
+    board = S(kind="open", text="https://blackboard.durham.ac.uk/")
+    reels = S(kind="open", text="https://www.instagram.com/reels/")
+    assert login.opens_blackboard(board) and not login.opens_blackboard(reels)
+    assert login.blackboard_last((board, reels)) == (reels, board)
+
+
+def test_gate_lets_the_pause_command_through_and_nothing_else():
+    import asyncio
+    from types import SimpleNamespace as S
+    from freefall.safety.gate import SafetyGate
+
+    gate = SafetyGate(None)
+    space = S(verb="press", args={"keys": ["space"]}, raw="press space")
+    gate.window_action = "pause"
+    assert asyncio.run(gate.assess(space)).action == "allow"
+    gate.window_action = None
+    assert asyncio.run(gate.assess(space)).action != "allow"
+
+
+def test_volume_keys_need_no_risk_score():
+    import asyncio
+    from types import SimpleNamespace as S
+    from freefall.safety.gate import SafetyGate
+
+    gate = SafetyGate(None)
+    for key in ("volumeup", "volumedown"):
+        cmd = S(verb="press", args={"keys": [key]}, raw="press " + key)
+        assert asyncio.run(gate.assess(cmd)).action == "allow"
+
+
+def test_everyday_requests_are_looked_up_locally():
+    import datetime
+    from freefall.assistant import quick
+
+    assert quick.rewrite("make it louder") == quick.rewrite("Turn it up a bit.") == "volume up"
+    assert quick.rewrite("turn the volume down a bit") == "volume down"
+    assert quick.rewrite("minimise") == "minimise this" and quick.rewrite("full screen") == "full screen this"
+    assert quick.rewrite("minimise the video") == "minimise the video"
+    assert quick.keys("copy that").keys == ("cmd", "c") and quick.keys("copy link") is None
+    at = datetime.datetime(2026, 12, 22, 20, 5)
+    assert quick.answer("What time is it?", at)() == "It's 20:05"
+    assert quick.answer("what's the date", at)() == "Tuesday 22 December 2026"
+    for phrase in ("turn on wifi", "turn wi-fi off", "dark mode", "turn off dark mode", "unmute"):
+        assert quick.answer(phrase), phrase
+    assert quick.answer("turn off bluetooth") is None
+    assert quick.TIMER.fullmatch("set a timer for 5 minutes") and quick.TIMER.fullmatch("start a 10 minute timer")
+
+
+def test_covered_sign_in_page_is_brought_forward():
+    class Covered(Fake):
+        raised = False
+
+        def front(self):
+            return ("Firefox", "Sign in to your account") if self.raised else ("QuickTime Player", "Screen Recording")
+
+        def title_of(self, owner):
+            return "Sign in to your account"
+
+        def activate(self, owner):
+            self.raised = True
+
+    mac, said = Covered([""]), []
+    with pytest.raises(login.LoginStop):
+        login.run(CFG, mac=mac, sleep=lambda s: None, password=lambda c: "pw", code=lambda c: "123456",
+                  say=said.append)
+    assert "Bringing Firefox in front of QuickTime Player" in said and ("click", 1, 2) in mac.log
+
+    class Stuck(Covered):
+        def activate(self, owner):
+            pass
+
+    with pytest.raises(login.LoginStop, match="stays in front"):
+        login.run(CFG, mac=Stuck([""]), sleep=lambda s: None, say=lambda *a, **k: None,
+                  password=lambda c: "pw", code=lambda c: "123456")
+
+
+def test_closing_resolve_quits_it():
+    from freefall.assistant import quick
+
+    for phrase in ("close DaVinci Resolve", "Close da Vinci Resolve.", "quit davinci"):
+        assert quick.answer(phrase), phrase
+    assert quick.answer("close resolve settings") is None and quick.answer("close this window") is None
+
+
+def test_full_screen_on_youtube_means_the_video():
+    from freefall.assistant import quick
+
+    said = quick.rewrite("Full screen.")
+    assert said == "full screen this" == quick.rewrite("make it full screen")
+    assert quick.video_fullscreen(said, "Waterloo - YouTube") == "full screen this video"
+    assert quick.video_fullscreen(said, "Blackboard Learn") == said
+    assert quick.rewrite("full screen this video") == "full screen this video"
+
+
+def test_reels_on_the_second_monitor_starts_its_timer_there():
+    import asyncio
+
+    from freefall.assistant import place
+
+    sent = []
+
+    class Session:
+        async def emit(self, kind, **data):
+            sent.append((kind, data))
+
+    second = {"x": 2056, "y": 97, "w": 1366, "h": 1024}
+    asyncio.run(place.start_timer(Session(), ("url", "https://www.instagram.com/reels/"), second))
+    asyncio.run(place.start_timer(Session(), ("url", "https://blackboard.durham.ac.uk/"), second))
+    assert sent == [("assistant.social.timer", {"site": "Reels", "x": "2056", "y": "97"})]

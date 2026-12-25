@@ -36,7 +36,7 @@ import Testing
             e.firefoxURL = { firefox }
             e.startSocialTimer = { timers.append($0) }
             let count = timers.count
-            for link in ["https://www.instagram.com/", "https://www.tiktok.com/"] {
+            for link in ["https://www.instagram.com/reels/", "https://www.tiktok.com/"] {
                 _ = e.execute(.open(target: link), mapping: nil)
                 if mode == .drive || mode == .background {
                     #expect(opens.calls.last?.0 == .link(url: URL(string: link)!, browser: firefox))
@@ -51,6 +51,12 @@ import Testing
         #expect(SocialCountdown.remaining(59.8) == "1:00")
         #expect(SocialCountdown.remaining(0.2) == "0:01")
         #expect(SocialCountdown.remaining(-0.2) == "Time’s up")
+
+        // Starting, loading, open, missing three checks in a row, then Firefox quit.
+        var tab = TabPresence()
+        let closed = [(false, false), (true, false), (true, true), (true, false), (true, false),
+                      (true, false), (false, false)].map { tab.update(running: $0.0, open: $0.1) }
+        #expect(closed == [false, false, false, false, false, true, true])
     }
 
     @Test func assistantWebShortcutsUseFirefox() throws {
