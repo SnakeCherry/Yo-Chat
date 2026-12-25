@@ -141,3 +141,37 @@ def test_ocr_never_clicks_risky_or_compound_or_missing_text():
     assert ocr.plan(SCREEN, "click applied security and then grades") is None
     assert ocr.plan(SCREEN, "click nonsense words") is None
     assert ocr.plan(SCREEN, "click ab") is None
+
+
+def test_shazam_phrases():
+    from freefall.assistant import shazam
+    for phrase in ("Shazam this", "shazam", "Shazam that song", "what song is this", "what's this song", "what's playing", "identify this song"):
+        assert shazam.REQUEST.fullmatch(phrase), phrase
+    for phrase in ("play something", "what's the weather", "shazam this and email it"):
+        assert not shazam.REQUEST.fullmatch(phrase), phrase
+
+
+def test_cancelling_shazam_kills_the_shortcut(monkeypatch, tmp_path):
+    import asyncio
+    from freefall.assistant import shazam
+
+    killed = []
+
+    class Proc:
+        returncode = None
+        async def wait(self): await asyncio.sleep(30)
+        async def communicate(self): return (b"Shazam shortcut\n", b"")
+        def kill(self): killed.append(1)
+
+    async def fake_exec(*a, **k): return Proc()
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    async def go():
+        task = asyncio.create_task(shazam.run_shortcut("Shazam shortcut"))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        try: await task
+        except asyncio.CancelledError: pass
+
+    asyncio.run(go())
+    assert killed == [1]

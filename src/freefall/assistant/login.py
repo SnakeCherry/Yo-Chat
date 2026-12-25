@@ -12,6 +12,7 @@ import asyncio
 import json
 import re
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -242,19 +243,23 @@ def allowed(s):
 
 
 async def job(s, root):
-    """Background task after "open Blackboard". Stop cancels it within a quarter of a second."""
+    """Background task after "open Blackboard". Cancelling it (Chat, stop) ends the sequence within a quarter second."""
     notice = s.assistant_notice
+    cancelled = threading.Event()
 
     def sleep(seconds):
         end = time.monotonic() + seconds
         while time.monotonic() < end:
-            if s.stopping:
+            if cancelled.is_set() or s.stopping:
                 raise LoginStop("Stopped")
             time.sleep(min(0.25, max(0.0, end - time.monotonic())))
 
     messages = []
     try:
         await asyncio.to_thread(run, load(root), sleep=sleep, say=messages.append)
+    except asyncio.CancelledError:
+        cancelled.set()
+        raise
     except LoginStop as why:
         return await notice(str(why))
     except Exception:
