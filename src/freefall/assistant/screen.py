@@ -36,3 +36,40 @@ def parse(text):
         else:
             return ()
     return tuple(steps)
+
+
+async def point(name, elements, frame):
+    label, area = regions.split_target(name)
+    if not area and (request := spatial.parse(label)):
+        hit = await spatial.locate(request, elements, frame)
+        return hit[0].center if hit else None
+
+    region = regions.scope(area, frame, elements) if area else regions.Region(0, 0, frame.width, frame.height)
+    if not region:
+        return None
+    ordinal = ORDINAL.fullmatch(label)
+    matches = []
+    for el, center in regions.candidates(elements, region, frame):
+        if ordinal:
+            role = "AXButton" if ordinal[2] == "button" else "AXLink"
+            if el.get("role") != role:
+                continue
+            if ordinal[2] == "search result" and not any(
+                re.search(r"\bsearch result\b", normal(el.get(key))) for key in ("title", "label")
+            ):
+                continue
+        elif label == "button" and area:
+            if el.get("role") != "AXButton":
+                continue
+        elif not regions.named(el, label):
+            continue
+        matches.append((center, el))
+    if ordinal:
+        index = ("first", "second", "third", "fourth", "fifth").index(ordinal[1])
+        matches.sort(key=lambda pair: pair[0][::-1])
+        if len({xy for xy, _ in matches}) != len(matches):
+            return None
+        matches = matches[index:index + 1]
+    if len(matches) == 1 and not spatial.blocked(matches[0][1]):
+        return matches[0][0]
+    return None
