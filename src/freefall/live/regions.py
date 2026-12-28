@@ -16,6 +16,10 @@ class Region:
     right: int
     bottom: int
 
+    def contains(self, point):
+        x, y = point
+        return self.left <= x < self.right and self.top <= y < self.bottom
+
     def project(self, point):
         x, y = point
         if type(x) is int and type(y) is int and 0 <= x < self.right-self.left and 0 <= y < self.bottom-self.top:
@@ -61,7 +65,7 @@ def scope(name, frame, elements):
     w, h = frame.width, frame.height
     if name.startswith("around "):
         anchors = [e for e in elements if named(e, name[7:])]
-        if len(anchors) != 1 or anchors[0].get("secure") or anchors[0].get("hidden"):
+        if len(anchors) != 1 or anchors[0].get("secure") or anchors[0].get("hidden") or anchors[0].get("subrole") == "AXSecureTextField":
             return None
         anchor = box(anchors[0], frame)
         if not anchor:

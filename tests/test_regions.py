@@ -120,3 +120,18 @@ def test_held_frame_cannot_reach_verifier(live):
     live.resolver.frame = lambda: None
     assert not asyncio.run(live.tool_check("Is it blue?", "bottom"))["ok"]
     live.decider.decide.assert_not_called()
+
+
+def test_grounder_cannot_select_disabled_control(live):
+    live.resolver.ax_query.return_value = [dict(CONTROL, enabled=False)]
+    live.resolver.grounder.locate.return_value = (340, 18)
+    assert asyncio.run(live.resolver.find_region("folder symbol", "top right")) is None
+
+
+def test_stale_verification_fails(live):
+    async def change(*args, **kwargs):
+        live.s.ring.newest.return_value = screen("blue")
+        return [Mock(probability=0.99)]
+
+    live.decider.decide.side_effect = change
+    assert not asyncio.run(live.tool_check("Is it white?", "top"))["ok"]

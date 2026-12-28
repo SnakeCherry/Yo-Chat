@@ -43,8 +43,8 @@ Tools:
     type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
-- find(target, region): use an optional region for localised targets, then use the returned ref. check whether an element exists and where; returns a ref like t1.
-- check(question, region): prefer a region when the answer is local. yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
+- find(target, region): locate a control and return a ref like t1. Use an optional region for localised targets.
+- check(question, region): verify a yes/no question. Prefer a region when the answer is local, e.g. around Library or top right.
 - say(text): show a short message on screen (for things the user must read).
 - draw(lines): draw on the user's screen to show where, never acting, one line per item:
     circle @"target" 30    step 1 @"target" "Type here"    label @"target" "This one"    arrow 40 40 @"target"

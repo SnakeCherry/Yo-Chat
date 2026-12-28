@@ -397,6 +397,8 @@ class Resolver:
                     return None
                 self.last_region_hit = (cache_key, point)
                 via = "region_grounder"
+        if any(el.get("enabled") is False and regions.box(el, frame).contains(point) for el, _ in candidates):
+            return None
         self.count(via)
         return Found(*point, target, via, (time.perf_counter()-started)*1000, ocr_frame=key)
 
