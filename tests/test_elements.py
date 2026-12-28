@@ -421,3 +421,27 @@ def test_client_clock_mapping_needs_both_clocks():
     assert client_to_session(None, f) is None
     assert client_to_session(4.5, None) is None
     assert client_to_session(4.5, Frame(b"", 1, 1, 10.0)) is None
+
+
+def test_compact_navigation_uses_new_table_without_images(monkeypatch):
+    planner = FakeProvider(script=["press #2", "press #7"])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client(decider="fake") as (ws, s):
+            await send(ws, "ax.elements", **payload(SEARCH))
+            await asyncio.sleep(0.05)
+            await send(ws, "input.text.append", text="press Search then press Finish")
+            for number, tid in [(2, "t1"), (7, "t2")]:
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                assert c["line"] == f"press #{number}" and c["element"] == dict(table=tid, n=number)
+                if number == 2:
+                    await ws.send(frame(18, "red"))
+                    await send(ws, "ax.elements", **payload(dict(SEARCH, n=7, title="Finish"), table="t2", seq=18))
+                else:
+                    await ws.send(frame(19, "green"))
+                await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+            await until(ws, "task.updated", state="done")
+            assert [call["images"] for call in planner.calls] == [0, 0]
+
+    asyncio.run(run())
