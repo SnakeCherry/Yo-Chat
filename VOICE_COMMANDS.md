@@ -21,6 +21,31 @@ Try combining independent requests with “Open Claude and play The Cure”. Kee
 
 Shortcuts depend on the frontmost app, its selection and macOS permissions. Some actions ask first. Check the displayed target before answering. Anyone near the microphone can answer while the confirmation listener is active. “Thanks” acknowledges a result and does not approve a prompt.
 
+## Local screen commands
+
+In the Mac assistant, use Drive or Background with Accessibility and screen sharing active.
+Try these with push-to-talk or say “Yo Chat” first. You can leave Live and Spark disconnected.
+
+| What to say | What to check |
+|---|---|
+| “Find the gear next to my profile” | A brief circle marks the gear. Nothing is clicked. |
+| “Click the button in the top right” | It clicks only if that quarter contains one visible button. |
+| “Find the second link” | It counts visible links by centre position, top to bottom and then left to right. |
+| “Wait until Continue is enabled then click Continue” | The click waits for Accessibility to report an enabled control. |
+| “Click Next then wait for Finish then click Finish” | After navigation it checks the new screen and looks up Finish again. |
+| “Wait until Uploading disappears” | It needs two complete observations without Uploading in the same app. |
+
+Use up to three steps joined by “then”. Say the exact control name in a sequence.
+Each wait allows five seconds. After a click the next target needs a changed frame
+within three seconds of starting that check. A changed frame alone cannot prove that
+navigation succeeded. Use an explicit wait for the expected destination.
+
+Ordinals run from first to fifth. “Search result” counts only links explicitly labelled
+as search results. Try “find” before clicking. An incomplete control list, a risky
+action, a missing unique match or a change of app can stop a command. Earlier clicks
+remain in effect. Recognised local commands stop without asking a model to retry.
+Free-form instructions outside this grammar still use the existing assistant routes.
+
 ## Teach it a phrase
 
 Choose **Settings → Voice → Open command vocabulary**. Edit a file in `local/config/vocabulary/` and save it. Changes apply on the next request. The running app keeps the last valid vocabulary if an edit fails validation.

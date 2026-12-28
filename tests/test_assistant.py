@@ -1731,3 +1731,25 @@ def test_local_dictation_after_open(router, monkeypatch, tmp_path):
             assert await s.job
 
     asyncio.run(asyncio.wait_for(go(), 5))
+
+
+@pytest.mark.parametrize("phrase", ["Yo Chat, click the gear icon.", "wait until Settings is enabled then click Settings"])
+def test_voice_screen_without_provider(router, monkeypatch, phrase):
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+    monkeypatch.setattr(router, "route", AsyncMock(side_effect=AssertionError("unexpected inference route")))
+
+    async def go():
+        async with client("drive") as (ws, s):
+            s.owner = True
+            s.capabilities = {"ax.query"}
+            s.ax_snapshot = AsyncMock(return_value=dict(
+                app="Finder", windows=[[0, 0, 128, 96]], complete=True, frame=[128, 96],
+                elements=[dict(role="AXButton", title="Settings", x=50, y=30, w=20, h=20, enabled=True)]))
+            await s.start(phrase, user=True)
+            cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            assert cmd["line"] == "click 60 40"
+            await ack(ws, cmd)
+            await s.job
+            router.route.assert_not_awaited()
+
+    asyncio.run(go())

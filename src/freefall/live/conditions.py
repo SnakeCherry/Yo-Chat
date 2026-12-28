@@ -49,17 +49,21 @@ class Condition:
         e = matches[0]
         return tuple(e.get(k) for k in ("role", "id", "title", "label", "value", "enabled", "x", "y", "w", "h"))
 
-    async def verify(self, resolver, session, before=None):
+    async def verify(self, resolver, session, before=None, *, check=None):
         try:
             async with asyncio.timeout(self.seconds):
                 previous_app = None
                 while True:
+                    if check:
+                        check()
                     table = resolver.elements.latest if resolver.elements is not None else None
                     obs = await observe(session, optional=True)
                     if obs is None:
                         previous_app = None
                         await asyncio.sleep(POLL)
                         continue
+                    if check:
+                        check(obs)
                     app = normal(obs.get("app"))
                     matches = self.matches(obs)
                     if self.kind == "for" and matches:
