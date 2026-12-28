@@ -277,6 +277,7 @@ class LiveAgent:
         self.trace: list[dict[str, Any]] = []
         self.metrics = LiveMetrics()
         self.refs: dict[str, Found] = {}
+        self.last_region_check = None
         self.tasks: set[asyncio.Task] = set()
         self._tool_tasks: dict[str, asyncio.Task] = {}
         self._cancelled_calls: set[str] = set()
@@ -692,6 +693,10 @@ class LiveAgent:
                 if len(hits) == 1 and type(hits[0].get("enabled")) is bool:
                     self.resolver.count("region_ax_check")
                     return {"ok": True, "answer": "yes" if hits[0]["enabled"] else "no", "via": "ax"}
+            check_key = (frame.seq, key, bounds, question, self.last_act_t)
+            if self.last_region_check and self.last_region_check[0] == check_key:
+                self.resolver.count("region_check_cache")
+                return dict(self.last_region_check[1])
             frame = await self.resolver.region_image(bounds, frame, key)
             if not frame:
                 return {"ok": False, "error": "region unavailable"}
@@ -704,7 +709,10 @@ class LiveAgent:
         p = answers[0].probability if answers else None
         if p is None:
             return {"ok": False, "error": "no answer"}
-        return {"ok": True, "answer": "yes" if p >= 0.5 else "no", "probability": round(p, 2)}
+        result = {"ok": True, "answer": "yes" if p >= 0.5 else "no", "probability": round(p, 2)}
+        if region:
+            self.last_region_check = (check_key, dict(result))
+        return result
 
     async def tool_say(self, text: str = "") -> dict:
         await self.s.emit("say", text=text[:300])

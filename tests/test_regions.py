@@ -104,3 +104,19 @@ def test_scoped_and_global_checks(live):
     assert (tile.width, tile.height) == (156, 105)
     asyncio.run(live.tool_check("Is it red?"))
     assert live.decider.decide.await_args.kwargs["images"] == [live.s.ring.newest()]
+
+
+def test_cached_check_is_scoped_to_one_frame(live):
+    live.decider.decide.return_value = [Mock(probability=0.9)]
+    for _ in range(2):
+        assert asyncio.run(live.tool_check("Is it blue?", "bottom"))["ok"]
+    live.decider.decide.assert_awaited_once()
+    live.s.ring.newest.return_value = screen("red")
+    asyncio.run(live.tool_check("Is it blue?", "bottom"))
+    assert live.decider.decide.await_count == 2
+
+
+def test_held_frame_cannot_reach_verifier(live):
+    live.resolver.frame = lambda: None
+    assert not asyncio.run(live.tool_check("Is it blue?", "bottom"))["ok"]
+    live.decider.decide.assert_not_called()
