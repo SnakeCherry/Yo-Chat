@@ -142,3 +142,10 @@ def test_cache_requires_same_capture_and_fresh_text(setup, change):
         assert resolver._ocr_entry is None
 
     asyncio.run(run())
+
+
+def test_same_image_after_capture_restart_invalidates_reference(setup):
+    resolver, _, frame = setup
+    hit = find(resolver)
+    frame.meta["hold_generation"] = 1
+    assert not hit.current(frame)

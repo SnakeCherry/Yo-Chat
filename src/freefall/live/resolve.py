@@ -116,7 +116,8 @@ def words(text: str) -> list[str]:
 def frame_key(frame: Frame | None):
     if frame is None:
         return None
-    return (frame.display, frame.width, frame.height, hashlib.sha256(frame.jpeg).digest())
+    return (frame.display, frame.width, frame.height, frame.meta.get("hold_generation"),
+            frame.meta.get("display"), hashlib.sha256(frame.jpeg).digest())
 
 
 @dataclass
@@ -449,10 +450,9 @@ class Resolver:
             self._forget_ocr()
             return None
         key = frame_key(frame)
-        scope = (key, frame.meta.get("hold_generation"), frame.meta.get("display"))
         try:
             entry = self._ocr_entry
-            if entry and entry[0] == scope and time.monotonic() < entry[1]:
+            if entry and entry[0] == key and time.monotonic() < entry[1]:
                 data = entry[2]
                 self.count("ocr_cache")
             else:
@@ -460,12 +460,11 @@ class Resolver:
                 async with asyncio.timeout(3):
                     data = await asyncio.to_thread(ocr.read_frame, frame)
                 latest = self.frame()
-                if not latest or (frame_key(latest), latest.meta.get("hold_generation"),
-                                  latest.meta.get("display")) != scope:
+                if frame_key(latest) != key:
                     return None
                 if data:
                     self._forget_ocr()
-                    self._ocr_entry = (scope, time.monotonic() + 2, data)
+                    self._ocr_entry = (key, time.monotonic() + 2, data)
                     self._ocr_expiry = asyncio.get_running_loop().call_later(2, self._forget_ocr)
             result = ocr.plan(data, request) if data else None
         except Exception:
