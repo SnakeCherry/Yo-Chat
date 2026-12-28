@@ -61,6 +61,7 @@ from ..types import Frame
 from ..platforms import resolve_platform
 from .prompt import build_context, system_prompt
 from .stream_guard import StreamGuard
+from . import compact
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
 # How long a run or batch that ends on an error, a cancel or a closed
@@ -423,6 +424,8 @@ class Brain:
         # Accessibility element tables from the client (elements.ElementStore);
         # None = no tables here, coordinates only.
         self.elements = elements
+        self._compact_steps = ()
+        self._compact_success = False
         self.table = None  # the table shown to the model this turn
         # Where the pointer and keyboard focus will be once the lines assessed
         # so far have run (safety gate targets, `_plan`), and where the
@@ -1693,6 +1696,24 @@ class Brain:
         self._plan_app = await self.front_bundle()
         table = self.table
         request_t = self.clock.now()
+        self._compact_success = False
+        line = None
+        task = self.task
+        if self._compact_steps and not (
+            self.feedback or self.extra_images or self._planned_held or self.task_from_partial or self._stopping()
+        ):
+            choice = compact.choose(self._compact_steps[0], table, frame)
+            if choice:
+                line = await compact.propose(self.provider, choice)
+                if (self._stopping() or self.task != task or self.elements.latest is not table
+                        or self.ring.newest() is not frame):
+                    self.feedback.append("Screen or request changed during selection. Recheck before acting.")
+                    return 0, True
+        if not line:
+            if self._compact_steps and self.confirmed:
+                self.feedback.append("Earlier presses are recorded in the action history. Do not replay them. "
+                                     "Remaining labels: " + ", ".join(self._compact_steps))
+            self._compact_steps = ()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
         # feedback clock: this request includes the frames that showed earlier effects
         for t in self.timings:
@@ -1702,57 +1723,60 @@ class Brain:
                 and t.extra.get("app_frame_seq", 1 << 30) <= frame.seq
             ):
                 t.feedback_t = request_t
-        if self.extra_images:
-            # The number of full screenshots is only known on this turn.
-            zooms = ". ".join(
-                f"Image {i} shows {crop.label}" for i, crop in enumerate(self.extra_images, len(frames) + 1)
+        if line:
+            logged = choice.controls
+        else:
+            if self.extra_images:
+                # The number of full screenshots is only known on this turn.
+                zooms = ". ".join(
+                    f"Image {i} shows {crop.label}" for i, crop in enumerate(self.extra_images, len(frames) + 1)
+                )
+                self.feedback.append(
+                    f"Use image {len(frames)} for screen coordinates. "
+                    f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
+                )
+            cursor_px = self._cursor_px(frame)
+            a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
+            parts = dict(
+                task=self.task,
+                frame=frame,
+                turn=turn,
+                max_turns=self.cfg.max_turns,
+                held=self.executor.held.describe(),
+                confirmed=self.confirmed,
+                feedback=self.feedback,
+                tasks_summary=self.tasks.summary(),
+                notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
+                transcript=self.transcript,
+                cursor_px=cursor_px,
+                hints=self.hints,
+                dry_run=self.cfg.dry_run,
+                space=self.space,
+                elements=table.lines(self.space) if table else None,
+                elements_truncated=bool(table and table.truncated),
+                guide=self.cfg.guide,
+                app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
             )
-            self.feedback.append(
-                f"Use image {len(frames)} for screen coordinates. "
-                f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
+            context = build_context(**parts)
+            # Private hints (the user's memory) and per-app notes reach the model but never the run log.
+            logged = build_context(
+                **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
             )
-        cursor_px = self._cursor_px(frame)
-        a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
-        parts = dict(
-            task=self.task,
-            frame=frame,
-            turn=turn,
-            max_turns=self.cfg.max_turns,
-            held=self.executor.held.describe(),
-            confirmed=self.confirmed,
-            feedback=self.feedback,
-            tasks_summary=self.tasks.summary(),
-            notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
-            transcript=self.transcript,
-            cursor_px=cursor_px,
-            hints=self.hints,
-            dry_run=self.cfg.dry_run,
-            space=self.space,
-            elements=table.lines(self.space) if table else None,
-            elements_truncated=bool(table and table.truncated),
-            guide=self.cfg.guide,
-            app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
-        )
-        context = build_context(**parts)
-        # Private hints (the user's memory) and per-app notes reach the model but never the run log.
-        logged = build_context(
-            **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
-        )
-        self.feedback = []
-        images = list(frames) + self.extra_images
-        self.extra_images = []
-        prompt = system_prompt(
-            self.space,
-            pointer=self.pointer is not None and not self.cfg.guide,
-            elements=bool(table),
-            guide=self.cfg.guide,
-            platform=self.cfg.platform,
-            language=self.cfg.language,
-            app_client=self.cfg.app_client,
-            draw=self.cfg.draw,
-            draw_visible=self.cfg.draw_visible,
-        )
-        messages = [Message("system", prompt), Message("user", context)]
+            self.feedback = []
+            images = list(frames) + self.extra_images
+            self.extra_images = []
+            prompt = system_prompt(
+                self.space,
+                pointer=self.pointer is not None and not self.cfg.guide,
+                elements=bool(table),
+                guide=self.cfg.guide,
+                platform=self.cfg.platform,
+                language=self.cfg.language,
+                app_client=self.cfg.app_client,
+                draw=self.cfg.draw,
+                draw_visible=self.cfg.draw_visible,
+            )
+            messages = [Message("system", prompt), Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
@@ -1764,6 +1788,7 @@ class Brain:
             frame_t=frame.t,
             request_t=request_t,
             context=logged,
+            compact=bool(line),
             elements=len(table) if table else 0,
         )
 
@@ -1796,7 +1821,9 @@ class Brain:
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
-        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+        stream = compact.command_stream(line) if line else self.provider.stream(
+            messages, images=images, max_tokens=self.cfg.max_tokens
+        )
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
@@ -1883,6 +1910,17 @@ class Brain:
                     handle(parser.flush(), self.clock.now(), line_start)
             queue.put_nowait(None)
             await disp_task
+            if line:
+                # Only successful mutating commands populate this field. A
+                # denial or a stale target goes back through normal feedback.
+                if (n_cmds == 1 and self._last_mutating_cmd is not None
+                        and self._last_mutating_cmd.raw == line and not self._stopping()):
+                    self._compact_success = True
+                    self._compact_steps = self._compact_steps[1:]
+                    if not self._compact_steps:
+                        self._done_summary = "Pressed " + choice.target
+                else:
+                    self._compact_steps = ()
         except (asyncio.CancelledError, Exception) as exc:
             if isinstance(exc, Exception):
                 # The dispatcher re-raises its own failures here too; only the
@@ -2111,12 +2149,17 @@ class Brain:
         changes = getattr(self.ring, "changes", 0)
         if c0 is None or changes <= c0:
             return False
-        if client_t is None or self._seq_at_mutation is None:
+        if self._seq_at_mutation is None:
             return True
         new = [f for f in self.ring.latest(1 << 16) if f.changed and f.seq > self._seq_at_mutation]
         if len(new) < changes - c0:
             return True  # some fell out of the ring: their capture time is unknown
         for f in new:
+            # Keep raw change counts intact for stale-input and replan checks.
+            if f.meta.get("motion_only") is True:
+                continue
+            if client_t is None:
+                return True
             cap = f.meta.get("captured")
             if not isinstance(cap, (int, float)) or isinstance(cap, bool) or cap >= client_t:
                 return True
@@ -2270,6 +2313,9 @@ class Brain:
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
+        self._compact_steps = (
+            compact.parse_steps(task) if self.elements and not self.cfg.guide and not self.task_from_partial else ()
+        )
         start = self.clock.now()
         if self.tasks.active() is None:
             if self.note_task_id is None:
@@ -2314,6 +2360,7 @@ class Brain:
             early = None
             if (
                 self._turn_mutated
+                and not self._compact_steps
                 and not self._refused_turn  # let the planner act on the refusal before judging completion
                 and not self._stroke_capped  # a drawing cut at the stroke limit is not finished
                 and self.cfg.early_done_threshold is not None
@@ -2403,6 +2450,9 @@ class Brain:
                 summary = self._done_summary
                 acted = self._last_mutating_cmd is not None
                 if (self.cfg.verify_done or acted) and await self._settle():
+                    if self._compact_success:
+                        result.status, result.error = "unverified", "Press acknowledged without a visible change"
+                        break
                     # The done turn's own action changed nothing on screen
                     # (public #624): that is not done, whatever the summary says.
                     self.print("done refused: the last action changed nothing on screen")
@@ -2433,6 +2483,9 @@ class Brain:
                     )
                     break
                 if p is not None and p < self.cfg.done_threshold:
+                    if self._compact_success:
+                        result.status, result.error = "unverified", "Press acknowledged but outcome not verified"
+                        break
                     # Verification already waited for the screen. Count this
                     # attempt before a retry, including a skipped last turn.
                     if not self.cfg.dry_run and self._after_repeat(changes0, result):
@@ -2455,7 +2508,9 @@ class Brain:
                 result.status, result.summary = "done", summary
                 break
             # Let the screen react before the next observation.
-            await self._settle()
+            if await self._settle() and self._compact_success:
+                result.status, result.error = "unverified", "No visible response before the next press"
+                break
             if self._after_repeat(changes0, result):
                 break
         result.turns = turn

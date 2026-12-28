@@ -13,6 +13,8 @@ import os
 import re
 import subprocess
 import tempfile
+import sys
+import threading
 from contextlib import suppress
 from pathlib import Path
 
@@ -24,7 +26,10 @@ import Foundation
 import Vision
 import AppKit
 
-guard CommandLine.arguments.count == 2 || CommandLine.arguments.count == 4, let data = FileManager.default.contents(atPath: CommandLine.arguments[1]),
+guard CommandLine.arguments.count == 2 || CommandLine.arguments.count == 4 else { exit(2) }
+let path = CommandLine.arguments[1]
+let input: Data? = path == "-" ? FileHandle.standardInput.readDataToEndOfFile() : FileManager.default.contents(atPath: path)
+guard let data = input,
       let rep = NSBitmapImageRep(data: data), let image = rep.cgImage else { fputs("no image\n", stderr); exit(2) }
 let request = VNRecognizeTextRequest()
 request.recognitionLevel = .accurate
@@ -78,7 +83,15 @@ def number(text):
     return NUMBERS.get(m[1].casefold()) if m else None
 
 
+_build_lock = threading.Lock()
+
+
 def binary():
+    with _build_lock:
+        return _binary()
+
+
+def _binary():
     exe = ROOT / "runtime/ocr-find"
     stamp = exe.with_suffix(".sha")
     digest = hashlib.sha256(SWIFT.encode()).hexdigest()
@@ -92,6 +105,17 @@ def binary():
         raise RuntimeError("swiftc failed: " + (done.stderr.strip().splitlines() or [""])[-1])
     stamp.write_text(digest)
     return exe
+
+
+def read_frame(frame):
+    """Recognise only the supplied session image, in frame pixels."""
+    if sys.platform != "darwin" or not frame.jpeg or min(frame.width, frame.height) <= 0:
+        return None
+    done = subprocess.run(
+        [str(binary()), "-", str(frame.width), str(frame.height)],
+        input=frame.jpeg, capture_output=True, timeout=3, check=True,
+    )
+    return json.loads(done.stdout)
 
 
 def read_region(rect=None):
@@ -154,18 +178,24 @@ def matches(data, phrase):
     return [(m["tier"], m["x"], m["y"], m["line"]) for m in found if m["tier"] == best]
 
 
-def plan(data, request):
-    """What to do with a spoken request: ("click", x, y, label) / ("choose", phrase, places) / None to pass it on."""
+def safe_phrase(request):
     m = REQUEST.fullmatch(request.strip())
-    if not m or locate.COMPOUND.search(m[1]) or len(m[1].strip()) < MIN_CHARS:
+    if not m or locate.COMPOUND.search(m[1]) or RISKY.search(m[1]):
         return None
-    if RISKY.search(m[1]):
+    phrase = m[1].strip()
+    return phrase if len(phrase) >= MIN_CHARS else None
+
+
+def plan(data, request):
+    """Return a unique click, a choice of matches, or None."""
+    phrase = safe_phrase(request)
+    if not phrase:
         return None
-    found = occurrences(data, m[1])
+    found = occurrences(data, phrase)
     if not found:
         return None
     if len(found) > 1:
-        return ("choose", m[1].strip(), found)
+        return ("choose", phrase, found)
     return ("click", found[0]["x"], found[0]["y"], found[0]["line"])
 
 
@@ -265,7 +295,7 @@ class Picks:
 
 async def handle(s, text):
     """True when the request was handled here, False to carry on to the screen model."""
-    if not (m := REQUEST.fullmatch(text.strip())) or RISKY.search(m[1]) or locate.COMPOUND.search(m[1]):
+    if not (phrase := safe_phrase(text)):
         return False
     try:
         data = await asyncio.to_thread(read_screen)
@@ -282,5 +312,5 @@ async def handle(s, text):
             await s.assistant_notice(f"“{phrase}” appears {len(found)} times on screen. Say more of the name.")
         return True
     await click(decision[1], decision[2])
-    await s.assistant_notice("Clicked “" + m[1].strip() + "”")
+    await s.assistant_notice("Clicked “" + phrase + "”")
     return True

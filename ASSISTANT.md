@@ -199,6 +199,51 @@ An MP3 started with “play …” repeats until you say “stop the music”. S
 
 “Close DaVinci Resolve” quits it (it has no window close button YoChat can press). Resolve still asks about unsaved work.
 
+### Shared-app screen map
+
+When capture is bound to one app, YoChat keeps its numbered Accessibility controls in memory. On an unchanged frame it can reuse the last table for up to three seconds. A changed frame, a change in capture geometry or an Accessibility notification requires a new read on the next permitted frame. If observation is unavailable, YoChat reads the table on every frame. Live target queries still use a fresh lookup.
+
+To check this without voice, share one app and leave its window still. Compare the frame count with the client’s `elementReads` samples. With notifications available, idle frames should outnumber table reads. Open a menu, change focus, then move the window. Check that the next table reflects each change. Stop sharing and verify that old numbered references no longer work.
+
+### Visual motion and action checks
+
+ScreenCaptureKit omits the pointer from screenshots. Its position is still available in client state. The existing dense brightness grid continues to report changed rectangles for input safety. For each changed frame the Mac also compares brightness and Sobel edges on a 96 × 54 overview in 48 tiles. Four consecutive changes confined to sustained motion in at most half the tiles can mark a frame with the optional `motion_only` hint. A new change elsewhere, a pause or a change in geometry breaks that classification.
+
+The planner keeps these frames but ignores the hint-marked changes when waiting for a reaction to an action. This is a heuristic. A change inside the same moving tile may be missed, and full-screen video remains eligible as a reaction. To check it, play a small looping animation beside a static form. After the animation has run for several seconds, compare clicking an inert area with typing into the form away from the animation. Only the edit should count as a visible reaction.
+
+### Conditional checks in Live actions
+
+A Live action batch can include the following lines. Each check reads the current app through Accessibility. The default timeout is five seconds. Supply a final number of milliseconds from 1 to 10000 to override it.
+
+```
+wait_window "Finder"
+wait_for "Download"
+wait_enabled "Continue" 8000
+wait_gone "Uploading"
+wait_text "Export complete"
+wait_change "Progress"
+```
+
+Window checks use the application name and require a visible window. Text checks allow a substring. Control checks use exact names ignoring case and repeated spaces. Disappearance requires two complete nonempty observations of the same app. Put a change check immediately after an action to compare a unique control against its state before dispatch. A standalone change check compares against the first observation.
+
+A failed check stops subsequent lines. Completed actions remain in the result and are never automatically replayed. These checks require Accessible controls. They do not invoke OCR or a model. They are Live action lines, not standalone push-to-talk commands.
+
+### Compact planning in a shared app
+
+For an explicit request such as “Press Search then press Finish”, the planner can send a text-only request to the configured provider for each step. It accepts up to four named presses joined by “then”. Each request contains the current label and up to eight relevant control IDs, roles and visible names. It excludes field values, coordinates and screenshots. Control labels still go to the configured provider.
+
+A unique enabled match on a complete, current Accessibility table is required. The planner buffers the full reply and accepts only a single press of that ID. The ordinary safety gate and client checks run before execution. The next step uses the new screen after the app responds. If the action was acknowledged but no visible response followed, the planner reports an unverified result.
+
+This applies to planner turns. Native shortcuts can handle some requests earlier. Ambiguous, unsupported and visual tasks keep the normal screenshot path. Action safety and outcome verification can still use images independently. For testing, use a shared app with two screens and different button labels. Check the turn log for `compact=true` on each press and check that an ambiguous label uses the regular planner.
+
+### Local icon and spatial targets
+
+The Live resolver accepts descriptions such as “the gear icon next to my profile picture”, “the plus icon to the right of Library” and “Settings below Account”. Anchors must have one matching Accessibility label. The resolver reads named controls first. For a missing gear, magnifying glass or plus, it can match a monochrome silhouette in the current session image. Detected boxes are cached for that image only. No separate screenshot, network request or model download is needed by the detector.
+
+Keep the target visible and still. The initial templates cover high-contrast glyphs 14–80 frame pixels across. Complex photos, low contrast, custom shapes and equally close candidates can produce a miss. These explicit lookups stop on uncertainty. Try a more specific named control. The Live conversation itself still uses its configured provider.
+
+For combined testing, put two settings icons near different named controls. Try “Find the gear next to Profile”, then move the window before using the returned reference. The old coordinates should be refused. Check the Live resolver counters for `ax_spatial` or `icon`.
+
 ### Targeted vision in Live
 
 The Live tools `find` and `check` accept an optional `region`. Use a screen half or corner such as `left` or `bottom right`, or `around Library` for a padded crop around a unique Accessibility label. The target description “badge in the top right corner” also selects a region. For example, find a badge around Library, then use the returned reference in the next action.
