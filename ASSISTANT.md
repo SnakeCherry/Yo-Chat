@@ -198,3 +198,20 @@ The wake spotter listens to the microphone both as it is and turned up, so a qui
 An MP3 started with “play …” repeats until you say “stop the music”. Shuffle and other file types play once.
 
 “Close DaVinci Resolve” quits it (it has no window close button YoChat can press). Resolve still asks about unsaved work.
+
+### Conditional checks in Live actions
+
+A Live action batch can include the following lines. Each check reads the current app through Accessibility. The default timeout is five seconds. Supply a final number of milliseconds from 1 to 10000 to override it.
+
+```
+wait_window "Finder"
+wait_for "Download"
+wait_enabled "Continue" 8000
+wait_gone "Uploading"
+wait_text "Export complete"
+wait_change "Progress"
+```
+
+Window checks use the application name and require a visible window. Text checks allow a substring. Control checks use exact names ignoring case and repeated spaces. Disappearance requires two complete nonempty observations of the same app. Put a change check immediately after an action to compare a unique control against its state before dispatch. A standalone change check compares against the first observation.
+
+A failed check stops subsequent lines. Completed actions remain in the result and are never automatically replayed. These checks require Accessible controls. They do not invoke OCR or a model. They are Live action lines, not standalone push-to-talk commands.
