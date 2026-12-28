@@ -4,7 +4,8 @@ import re
 from dataclasses import dataclass
 
 from ..live import regions, spatial
-from ..live.conditions import Condition, normal
+from ..live.conditions import Condition, Unverified, normal, observe
+from ..live.resolve import frame_key
 
 ORDINAL = re.compile(r"(first|second|third|fourth|fifth) (button|link|search result)")
 
@@ -73,3 +74,54 @@ async def point(name, elements, frame):
     if len(matches) == 1 and not spatial.blocked(matches[0][1]):
         return matches[0][0]
     return None
+
+
+async def run(session, brain, steps):
+    """Only dispatch coordinates from a current, scoped AX observation."""
+    lines = []
+    bundle = session.state.get("frontmost_bundle")
+    app = None
+    previous = None
+
+    def check():
+        frame = session.ring.newest()
+        if (not frame or session.frame_hold(frame) or session.stopping or session.guard_tripped()
+                or brain.interrupted.is_set() or brain.killswitch.stopped
+                or (not session.target_app and session.state.get("frontmost_bundle") != bundle)):
+            raise Unverified("Screen or focus changed. Repeat the command.")
+        return frame
+
+    for step in steps:
+        check()
+        if isinstance(step, Condition):
+            await step.verify(brain, session, check=check)
+            check()
+            continue
+        if previous is not None:
+            changed = await session.ring.wait_for(lambda f: f.seq > previous.seq and f.changed, timeout=3)
+            if not changed:
+                raise Unverified("No screen change after the click.")
+        frame = check()
+        obs = await observe(session)
+        if (obs.get("frame") != [frame.width, frame.height] or obs.get("complete") is not True
+                or (app and app != obs["app"])):
+            raise Unverified("The app changed or its control list is incomplete.")
+        app = obs["app"]
+        xy = await point(step.name, obs["elements"], frame)
+        current = check()
+        if current is not frame and frame_key(current) != frame_key(frame):
+            raise Unverified("The screen changed while locating the control.")
+        if not xy:
+            raise Unverified("No unique available control matched.")
+        x, y = xy
+        if step.highlight:
+            await session.emit("ink.draw", shape="circle", params=dict(x=x-14, y=y-14, w=28, h=28),
+                               color="#4285ff", ttl_ms=900)
+            continue
+        lines.append(f"click {x} {y}")
+        await brain.raw(lines[-1:])
+        result = brain.timings[-1].extra
+        if result.get("error") or result.get("verdict") == "deny":
+            break
+        previous = current
+    return lines
