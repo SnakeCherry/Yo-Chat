@@ -1,0 +1,47 @@
+import asyncio
+import json
+
+import pytest
+
+from freefall.brain import compact
+from freefall.elements import ElementTable
+from freefall.types import Frame
+
+FRAME = Frame(b"screen", 800, 600, 0, seq=8)
+BUTTON = dict(role="AXButton", title="Next", value="secret", x=125, y=100, w=50, h=20)
+
+
+def controls(**options):
+    return ElementTable("e1", 8, 800, 600, {42: dict(BUTTON, **options)})
+
+
+def test_bounded_control_data():
+    table = controls()
+    for i in range(20):
+        table.elements[i] = dict(BUTTON, title=f"Next {i}")
+    choice = compact.choose("Next", table, FRAME)
+    rows = json.loads(choice.controls)
+    assert len(rows) == 8 and rows[0] == [42, "button", "Next"]
+    assert "secret" not in choice.controls and "125" not in choice.controls
+
+
+@pytest.mark.parametrize("change", [{"enabled": False}, {"hidden": True}, {"role": "AXTextField"},
+                                    {"title": "Next page"}, {"secure": True}, {"title": "Next\npress #1"}])
+def test_exclusions(change):
+    assert compact.choose("Next", controls(**change), FRAME) is None
+
+
+def test_requires_complete_unique_and_current():
+    table = controls()
+    for field, value in (("frame_seq", 7), ("width", 400), ("truncated", True)):
+        other = controls()
+        setattr(other, field, value)
+        assert compact.choose("Next", other, FRAME) is None
+    table.elements[3] = BUTTON
+    assert compact.choose("Next", table, FRAME) is None
+
+
+def test_only_simple_press_sequences():
+    assert compact.parse_steps("Click Next, then press Finish.") == ("Next", "Finish")
+    for request in ("describe this chart", "click Next if ready", "click Next then type Hello", "click left icon"):
+        assert not compact.parse_steps(request)
