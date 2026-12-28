@@ -198,3 +198,9 @@ The wake spotter listens to the microphone both as it is and turned up, so a qui
 An MP3 started with “play …” repeats until you say “stop the music”. Shuffle and other file types play once.
 
 “Close DaVinci Resolve” quits it (it has no window close button YoChat can press). Resolve still asks about unsaved work.
+
+### Shared-app screen map
+
+When capture is bound to one app, YoChat keeps its numbered Accessibility controls in memory. On an unchanged frame it can reuse the last table for up to three seconds. A changed frame, a change in capture geometry or an Accessibility notification requires a new read on the next permitted frame. If observation is unavailable, YoChat reads the table on every frame. Live target queries still use a fresh lookup.
+
+To check this without voice, share one app and leave its window still. Compare the frame count with the client’s `elementReads` samples. With notifications available, idle frames should outnumber table reads. Open a menu, change focus, then move the window. Check that the next table reflects each change. Stop sharing and verify that old numbered references no longer work.

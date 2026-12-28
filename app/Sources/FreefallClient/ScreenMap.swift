@@ -9,6 +9,14 @@ struct ScreenMap {
     private var mapping: Mapping?
     private var readAt: Double = 0
 
+    // Navigation can replace a control with a visually identical one.
+    // A new AX handle needs a new table ID so the old ID cannot retarget.
+    static func sameControls(_ old: [ElementEntry<AXNode>], _ new: [ElementEntry<AXNode>]) -> Bool {
+        ElementOrdering.sameTable(old, new) && zip(old, new).allSatisfy {
+            $0.snapshot == $1.snapshot && CFEqual($0.ref.element, $1.ref.element)
+        }
+    }
+
     mutating func invalidate() {
         revision &+= 1
         mapping = nil

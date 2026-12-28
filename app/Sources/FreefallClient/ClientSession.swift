@@ -759,7 +759,8 @@ public final class ClientSession {
     func publishTable(seq: UInt32, mapping: Mapping, entries: [ElementEntry<AXNode>], truncated: Bool) {
         guard connection.isOpen else { return }
         let size = [mapping.shotW, mapping.shotH]
-        if let last = lastTable, last.size == size, last.truncated == truncated, ElementOrdering.sameTable(last.entries, entries) {
+        if let last = lastTable, last.size == size, last.truncated == truncated,
+           ScreenMap.sameControls(last.entries, entries) {
             send(EventType.axElements, AXElements(table: last.id, frameSeq: seq, frame: size, elements: nil, unchanged: true))
             return
         }
