@@ -611,18 +611,30 @@ public final class ClientSession {
         // A session with a target app answers about that target only (in
         // Private mode, the process the capture is bound to); the query's own
         // `app` is ignored.
+        guard !stopped, framesHeld == nil else { return }
         let target = config.targetApp ?? q.app
         let bound = config.isPrivate ? capturer?.bound : nil
+        guard !config.isPrivate || bound != nil else { return }
         let mapping = latest
         let t0 = Date()
         axWork.async { [weak self] in
             let app = AXSearch.app(target: target, bound: bound)
-            let (name, els) = AXSearch.elements(of: app, mapping: mapping)
+            let (name, found, complete) = AXSearch.collect(of: app, mapping: mapping, limit: 300, maxNodes: 4000)
+            let els = found.map { node, info in
+                var item = info
+                // Unknown is distinct from an explicitly enabled control.
+                item.enabled = node.attr(kAXEnabledAttribute) as? Bool
+                return item
+            }
             let wins = AXSearch.windowRects(of: app, mapping: mapping)
             DispatchQueue.main.async {
-                guard let self else { return }
-                self.send(EventType.axResult, AXResult(queryID: q.query_id, app: name, elements: els, windows: wins,
-                                                          frame: mapping.map { [$0.shotW, $0.shotH] }))
+                guard let self, !self.stopped, self.framesHeld == nil, self.latest == mapping,
+                      bound == nil || self.capturer?.bound == bound,
+                      AXSearch.app(target: target, bound: bound)?.processIdentifier == app?.processIdentifier else { return }
+                var reply = AXResult(queryID: q.query_id, app: name, elements: els, windows: wins,
+                                     frame: mapping.map { [$0.shotW, $0.shotH] })
+                reply.complete = complete && !wins.isEmpty
+                self.send(EventType.axResult, reply)
                 self.events.axQuery(q, els.count, Date().timeIntervalSince(t0) * 1000)
             }
         }

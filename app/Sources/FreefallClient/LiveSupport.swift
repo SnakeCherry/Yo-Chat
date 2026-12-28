@@ -46,14 +46,14 @@ public enum AXSearch {
     }
 
     public static func elements(of a: NSRunningApplication?, mapping: Mapping?, limit: Int = 300, maxNodes: Int = 4000) -> (String?, [AXElementInfo]) {
-        let (name, found) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes)
+        let (name, found, _) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes)
         return (name, found.map(\.1))
     }
 
     /// The walk behind `elements` and the element table (`ElementReader`):
     /// each listed element with its AX handle.
-    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int) -> (String?, [(AXNode, AXElementInfo)]) {
-        guard let a, let m = mapping else { return (nil, []) }
+    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int) -> (String?, [(AXNode, AXElementInfo)], Bool) {
+        guard let a, let m = mapping else { return (nil, [], false) }
         let root = AXNode.application(pid: a.processIdentifier)
         var out: [(AXNode, AXElementInfo)] = []
         let windows = root.allWindows
@@ -70,6 +70,7 @@ public enum AXSearch {
         // in (a popover in a "Delete account?" dialog window), as it would
         // have had walked from its window: the gate reads it.
         stack += transient.reversed().map { ($0.node, "", ElementContext.inheritedDialogText($0.node), $0.layer, true) }
+        var readable = !windows.isEmpty
         var seen = 0
         while let (n, ancestor, dialog, inherited, isRoot) = stack.popLast(), seen < maxNodes, out.count < limit {
             seen += 1
@@ -78,6 +79,7 @@ public enum AXSearch {
             // or sheet inside a dialog).
             if !isRoot, transient.contains(where: { CFEqual($0.node.element, n.element) }) { continue }
             let role = n.role, subrole = n.subrole
+            if role.isEmpty { readable = false; continue }
             if isSecure(role: role, subrole: subrole) { continue }  // and nothing under it
             let layer = ElementContext.layer(role: role, subrole: subrole) ?? inherited
             let title = n.title, label = n.label
@@ -104,10 +106,23 @@ public enum AXSearch {
                 let own = title.isEmpty ? label : title
                 let childAncestor = ElementContext.ancestor(role: role, ownName: own, inherited: ancestor)
                 let childDialog = ElementContext.isDialog(role: role, subrole: subrole, title: own) ? dialogText(n, title: own) : dialog
-                stack.append(contentsOf: n.children.reversed().map { ($0, childAncestor, childDialog, layer, false) })
+                // Missing child support is normal on a leaf. A failed IPC
+                // read must not turn the missing subtree into evidence of absence.
+                var raw: CFTypeRef?
+                switch AXUIElementCopyAttributeValue(n.element, kAXChildrenAttribute as CFString, &raw) {
+                case .success:
+                    guard let children = raw as? [AXUIElement] else { readable = false; continue }
+                    stack.append(contentsOf: children.reversed().map {
+                        (AXNode($0), childAncestor, childDialog, layer, false)
+                    })
+                case .attributeUnsupported, .noValue: break
+                default: readable = false
+                }
             }
         }
-        return (a.localizedName, out)
+        // The loop pops before testing the budgets. Treat even an exact
+        // limit as incomplete so a partial walk cannot prove absence.
+        return (a.localizedName, out, readable && seen < maxNodes && out.count < limit && !a.isTerminated)
     }
 
     /// The app's open menus, popovers, sheets and dialogs, found cheaply

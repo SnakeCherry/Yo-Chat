@@ -210,3 +210,20 @@ To check this without voice, share one app and leave its window still. Compare t
 ScreenCaptureKit omits the pointer from screenshots. Its position is still available in client state. The existing dense brightness grid continues to report changed rectangles for input safety. For each changed frame the Mac also compares brightness and Sobel edges on a 96 × 54 overview in 48 tiles. Four consecutive changes confined to sustained motion in at most half the tiles can mark a frame with the optional `motion_only` hint. A new change elsewhere, a pause or a change in geometry breaks that classification.
 
 The planner keeps these frames but ignores the hint-marked changes when waiting for a reaction to an action. This is a heuristic. A change inside the same moving tile may be missed, and full-screen video remains eligible as a reaction. To check it, play a small looping animation beside a static form. After the animation has run for several seconds, compare clicking an inert area with typing into the form away from the animation. Only the edit should count as a visible reaction.
+
+### Conditional checks in Live actions
+
+A Live action batch can include the following lines. Each check reads the current app through Accessibility. The default timeout is five seconds. Supply a final number of milliseconds from 1 to 10000 to override it.
+
+```
+wait_window "Finder"
+wait_for "Download"
+wait_enabled "Continue" 8000
+wait_gone "Uploading"
+wait_text "Export complete"
+wait_change "Progress"
+```
+
+Window checks use the application name and require a visible window. Text checks allow a substring. Control checks use exact names ignoring case and repeated spaces. Disappearance requires two complete nonempty observations of the same app. Put a change check immediately after an action to compare a unique control against its state before dispatch. A standalone change check compares against the first observation.
+
+A failed check stops subsequent lines. Completed actions remain in the result and are never automatically replayed. These checks require Accessible controls. They do not invoke OCR or a model. They are Live action lines, not standalone push-to-talk commands.

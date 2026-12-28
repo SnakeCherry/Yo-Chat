@@ -293,6 +293,8 @@ public struct AXElementInfo: Codable, Equatable, Sendable {
 }
 
 public struct AXResult: Codable, Equatable, Sendable {
+    /// True only for a readable window tree walked below both budgets.
+    public var complete: Bool?
     public var query_id: String
     public var app: String?
     public var elements: [AXElementInfo]

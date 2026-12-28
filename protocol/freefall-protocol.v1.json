@@ -350,6 +350,7 @@
       "properties": {
         "query_id": {"type": "string"},
         "app": {"type": ["string", "null"]},
+        "complete": {"type": "boolean", "description": "Readable window tree below both traversal limits."},
         "elements": {"type": "array", "items": {"$ref": "#/$defs/AXElement"}},
         "windows": {"type": "array", "items": {"$ref": "#/$defs/Rect"}},
         "frame": {"$ref": "#/$defs/Size"}
