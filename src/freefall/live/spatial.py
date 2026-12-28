@@ -95,7 +95,26 @@ def contains(box, point):
     return box.x <= x < box.x + box.w and box.y <= y < box.y + box.h
 
 
-async def locate(request, elements, frame):
+class IconCache:
+    """Per-session, one frame, at most three kinds. Store boxes, never images."""
+
+    def __init__(self):
+        self.key = None
+        self.hits = {}
+
+    async def lookup(self, frame, key, kind):
+        if key != self.key:
+            self.key = key
+            self.hits.clear()
+        if kind not in self.hits:
+            hits = await asyncio.to_thread(detect, frame, kind)
+            if key != self.key:
+                return []
+            self.hits[kind] = hits
+        return self.hits[kind]
+
+
+async def locate(request, elements, frame, cache=None, key=None):
     if not request.target or (request.relation and not request.anchor):
         return None
     visible = [(el, box) for el in elements if not el.get("hidden") and (box := bounds(el, frame))]
@@ -113,7 +132,10 @@ async def locate(request, elements, frame):
                  ("AXTextArea", "AXSearchField", "AXTextField", "AXComboBox")}
     elif request.target in ("gear", "search", "plus"):
         via = "icon"
-        boxes = set(await asyncio.to_thread(detect, frame, request.target))
+        if cache is not None and key is not None:
+            boxes = set(await cache.lookup(frame, key, request.target))
+        else:
+            boxes = set(await asyncio.to_thread(detect, frame, request.target))
     else:
         return None
     if anchor:

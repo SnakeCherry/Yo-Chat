@@ -126,3 +126,25 @@ def test_round_progress_ring_is_not_a_gear(width):
     buf = BytesIO()
     image.save(buf, "JPEG")
     assert not detect(Frame(buf.getvalue(), 64, 64, 0), "gear")
+
+
+def test_cache_per_image_and_ax_shortcut(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+    from freefall.live import spatial
+    from freefall.live.resolve import Resolver
+
+    scan = Mock(wraps=detect)
+    monkeypatch.setattr(spatial, "detect", scan)
+    frame = picture("gear")
+    query = AsyncMock(return_value=[control("Settings", 40, 50)])
+    resolver = Resolver(query, None, lambda: frame)
+    assert asyncio.run(resolver.find("gear icon")).via == "ax_spatial"
+    scan.assert_not_called()
+    query.return_value = []
+    for _ in range(2):
+        assert asyncio.run(resolver.find("gear icon")).via == "icon"
+    assert scan.call_count == 1
+    frame = picture("gear", inverse=True)
+    assert asyncio.run(resolver.find("gear icon")).via == "icon"
+    assert scan.call_count == 2

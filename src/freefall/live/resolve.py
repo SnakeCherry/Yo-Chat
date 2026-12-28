@@ -281,6 +281,7 @@ class Resolver:
         self.grounder = grounder
         self.frame = frame
         self.chooser = chooser  # a Decider; None disables the choice tier
+        self.icon_cache = spatial.IconCache()
         self.max_choices = max_choices
         self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
 
@@ -349,10 +350,10 @@ class Resolver:
             return None
         key = frame_key(frame)
         elements = await self.ax_query() if self.ax_query else []
-        if elements is None or frame_key(self.frame()) != key:
+        if elements is None or ((latest := self.frame()) is not frame and frame_key(latest) != key):
             return None
-        result = await spatial.locate(request, elements, frame)
-        if result is None or frame_key(self.frame()) != key:
+        result = await spatial.locate(request, elements, frame, self.icon_cache, key)
+        if result is None or ((latest := self.frame()) is not frame and frame_key(latest) != key):
             return None
         box, via = result
         self.stats[via] = self.stats.get(via, 0) + 1
