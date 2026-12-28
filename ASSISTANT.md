@@ -129,6 +129,58 @@ The last five shortcut actions expire after 60 seconds. The assistant retains sh
 
 Run `./scripts/assistant metrics` in an installation checkout of this branch for median and 95th-percentile component timings. Task completion measures acknowledgement, not whether the recogniser chose the intended action. The logged intervals can overlap. A routing-only test excludes speech, model inference, execution and app startup.
 
+#### Voice responsiveness
+
+With the existing `timings` setting enabled, `./scripts/assistant metrics` summarises the
+last 10,000 records in the installation’s local timing log. Hands-free and push-to-talk
+(PTT) have separate first-command samples. The new measurements store durations,
+mode and acknowledgement status without transcripts, screen contents or control names.
+
+| Metric | Interval |
+|---|---|
+| transcription | Server receives the completed utterance through acceptance of its transcript, including any remaining speech recognition |
+| to_send | Same starting point through the first client command request, including any confirmation delay |
+| text_to_send | Transcript acceptance through that request |
+| first_ack | Completed utterance through the first successful client acknowledgement of the first command |
+| ax | A voice task’s Accessibility query round trip |
+| ocr | Ordinary voice click fallback, including screenshot capture and local OCR |
+
+These intervals overlap. They exclude wake detection and time spent collecting the utterance.
+A client acknowledgement does not prove that the intended control changed. Only commands
+using the client command channel contribute first-send and acknowledgement timings.
+Direct local actions, including screenshot clicks, can bypass that channel.
+Voice route counts use the last recorded routing decision or action per transcribed request.
+A Native fallback can supersede a provisional Spark decision. Unclassified turns include
+requests without a recorded route. These counts cannot establish how many model calls ran.
+
+For a hardware check, try “find the second link”, “click the gear icon” on a harmless
+test page and “wait until Continue is enabled then click Continue” in both modes.
+Check the actual target, record misses separately and compare P95 with Spark offline.
+Repeat with timing disabled to check that actions still work without new log entries.
+
+#### Reproducing the local benchmark
+
+On macOS with the project environment active, run
+`PYTHONPATH=src python scripts/bench-responsiveness.py`. This uses synthetic
+1280 × 720 images and simulated AX replies. It never captures the desktop or sends input.
+Three warmups per case exclude Swift compilation and cold startup. The worker exits after
+30 seconds idle. Live caches one OCR result in memory per resolver for up to two seconds,
+keyed by image bytes, dimensions, display and capture generation. A changed frame can
+wake a wait but only fresh Accessibility data can satisfy it. Disappearance still requires
+two complete observations. Without notifications, the fallback interval is 250 ms.
+
+| M2 Max sample | Runs | Median | P95 |
+|---|---:|---:|---:|
+| Warm OCR | 40 | 91.37 ms | 102.95 ms |
+| Same-frame lookup | 100 | 0.028 ms | 0.036 ms |
+| Enabled after 10 ms, no push | 20 | 251.23 ms | 251.58 ms |
+| Enabled after 10 ms, changed frame pushed | 20 | 10.99 ms | 11.39 ms |
+
+The previous Phase 8 fixture includes an extra gear icon. Replaying that fixture on the
+same Mac gave a 74.59 ms warm median and 96.63 ms P95, compared with the earlier
+290.23 ms and 308.07 ms. These are component measurements. Real microphone and
+application latency require the hardware check above.
+
 For a linked worktree deployment, `YOCHAT_KEEP_ICON=1` retains the installed app icon. If the installation changes during compilation the builder stops before swapping bundles.
 
 ### Blackboard sign-in

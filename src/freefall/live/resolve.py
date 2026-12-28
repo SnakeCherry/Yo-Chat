@@ -116,7 +116,8 @@ def words(text: str) -> list[str]:
 def frame_key(frame: Frame | None):
     if frame is None:
         return None
-    return (frame.display, frame.width, frame.height, hashlib.sha256(frame.jpeg).digest())
+    return (frame.display, frame.width, frame.height, frame.meta.get("hold_generation"),
+            frame.meta.get("display"), hashlib.sha256(frame.jpeg).digest())
 
 
 @dataclass
@@ -296,6 +297,7 @@ class Resolver:
         self.frame = frame
         self.chooser = chooser  # a Decider; None disables the choice tier
         self.last_region_hit = None
+        self._ocr_entry = self._ocr_expiry = None
         self.icon_cache = spatial.IconCache()
         self.max_choices = max_choices
         self.stats = {"ax": 0, "ocr": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
@@ -434,26 +436,43 @@ class Resolver:
         self.stats[via] = self.stats.get(via, 0) + 1
         return Found(*box.center, target, via, (time.perf_counter() - started) * 1000, ocr_frame=key)
 
+    def _forget_ocr(self):
+        if self._ocr_expiry:
+            self._ocr_expiry.cancel()
+        self._ocr_entry = self._ocr_expiry = None
+
     async def _ocr(self, target: str, t0: float) -> Found | None:
         request = f"click {target}"
         if not ocr.safe_phrase(request):
             return None
         frame = self.frame()
         if frame is None:
+            self._forget_ocr()
             return None
+        key = frame_key(frame)
         try:
-            async with asyncio.timeout(3):
-                data = await asyncio.to_thread(ocr.read_frame, frame)
+            entry = self._ocr_entry
+            if entry and entry[0] == key and time.monotonic() < entry[1]:
+                data = entry[2]
+                self.count("ocr_cache")
+            else:
+                self._forget_ocr()
+                async with asyncio.timeout(3):
+                    data = await asyncio.to_thread(ocr.read_frame, frame)
+                latest = self.frame()
+                if frame_key(latest) != key:
+                    return None
+                if data:
+                    self._forget_ocr()
+                    self._ocr_entry = (key, time.monotonic() + 2, data)
+                    self._ocr_expiry = asyncio.get_running_loop().call_later(2, self._forget_ocr)
             result = ocr.plan(data, request) if data else None
         except Exception:
-            return None  # Vision is optional, including on non-Mac servers.
+            self._forget_ocr()
+            return None
         if not result or result[0] != "click" or ocr.RISKY.search(result[3]):
             return None
         _, x, y, _ = result
-        latest = self.frame()
-        key = frame_key(frame)
-        if frame_key(latest) != key:
-            return None
         if not (0 <= x < frame.width and 0 <= y < frame.height):
             return None
         return Found(x, y, target, "ocr", (time.perf_counter() - t0) * 1000, 0.8, ocr_frame=key)

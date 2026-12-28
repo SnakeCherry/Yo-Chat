@@ -23,6 +23,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import assistant, draw, instant
+from ..assistant import metrics
 from ..assistant import context as desktop, control, download, login, mpvcontrol, ocr, photobooth, place, quick, rebuild, screen, shadow100, shazam, wake
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
@@ -745,7 +746,9 @@ class Session:
             failure = "Speech recognized. Task did not start."
             if router:
                 voice_status = "handled"
-                router.record("Voice", transcription_ms=round((time.monotonic() - started) * 1000, 2))
+                transcript = time.monotonic()
+                router.record("Voice", transcription_ms=round((transcript - started) * 1000, 2),
+                              mode="handsfree" if handsfree is not None else "ptt")
             if answer:
                 await self.answer_prompt(prompt, answer)
                 return
@@ -785,7 +788,13 @@ class Session:
             if not self.guard_tripped():
                 previous = self.job
                 self.request_pointer = None if handsfree is not None else self.request_pointer
-                await self.start(text, user=True)  # spoken by the user
+                timing = (metrics.VoiceTiming(router, started, transcript, handsfree is not None)
+                          if router and router.settings.get("timings") else None)
+                token = metrics.voice.set(timing)
+                try:
+                    await self.start(text, user=True)  # task inherits this utterance's timing
+                finally:
+                    metrics.voice.reset(token)
                 if handsfree is not None and self.job and self.job is not previous:
                     self.job.add_done_callback(self.handsfree.completed)
         except MissingSTTKey as exc:
@@ -2154,7 +2163,11 @@ class Session:
     async def ax_snapshot(self):
         """One scoped reply, including window and traversal evidence for waits."""
         key = "ax_" + uuid.uuid4().hex
+        timing = metrics.voice.get()
+        started = time.monotonic()
         reply = await self.request(key, "ax.query", 2.0, query_id=key)
+        if timing:
+            timing.router.record("Voice", ax_ms=(time.monotonic()-started)*1000)
         if not reply:
             return None
         wins = reply.get("windows")

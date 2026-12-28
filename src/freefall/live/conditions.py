@@ -4,6 +4,8 @@ import asyncio
 import re
 from dataclasses import dataclass
 
+from ..capture.ring import FrameRing
+
 LINE = re.compile(r'wait_(for|gone|enabled|window|text|change)\s+"([^"\r\n]{1,120})"(?:\s+([0-9]{1,5}))?', re.I)
 POLL = 0.25
 
@@ -53,10 +55,13 @@ class Condition:
         try:
             async with asyncio.timeout(self.seconds):
                 previous_app = None
+                last_wake = 0.0
                 while True:
                     if check:
                         check()
                     table = resolver.elements.latest if resolver.elements is not None else None
+                    ring = getattr(session, "ring", None)
+                    generation = ring.changes if isinstance(ring, FrameRing) else None
                     obs = await observe(session, optional=True)
                     if obs is None:
                         previous_app = None
@@ -91,7 +96,15 @@ class Condition:
                         elif matches and self.state(obs) != self.state(before):
                             return
                     # Pushed tables wake a fresh query, never authorise an action.
-                    if resolver.elements is None:
+                    if resolver.elements is None and generation is not None and self.kind != "gone":
+                        # Snapshot before the query to catch a push during AX traversal.
+                        # Limit re-queries during scrolling or video to 10/s.
+                        await ring.wait_for(lambda _: ring.changes != generation, timeout=POLL)
+                        remaining = last_wake + min(POLL, 0.1) - asyncio.get_running_loop().time()
+                        if remaining > 0:
+                            await asyncio.sleep(remaining)
+                        last_wake = asyncio.get_running_loop().time()
+                    elif resolver.elements is None:
                         await asyncio.sleep(POLL)
                     else:
                         try:
