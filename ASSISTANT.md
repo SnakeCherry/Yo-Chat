@@ -198,3 +198,11 @@ The wake spotter listens to the microphone both as it is and turned up, so a qui
 An MP3 started with “play …” repeats until you say “stop the music”. Shuffle and other file types play once.
 
 “Close DaVinci Resolve” quits it (it has no window close button YoChat can press). Resolve still asks about unsaved work.
+
+### Compact planning in a shared app
+
+For an explicit request such as “Press Search then press Finish”, the planner can send a text-only request to the configured provider for each step. It accepts up to four named presses joined by “then”. Each request contains the current label and up to eight relevant control IDs, roles and visible names. It excludes field values, coordinates and screenshots. Control labels still go to the configured provider.
+
+A unique enabled match on a complete, current Accessibility table is required. The planner buffers the full reply and accepts only a single press of that ID. The ordinary safety gate and client checks run before execution. The next step uses the new screen after the app responds. If the action was acknowledged but no visible response followed, the planner reports an unverified result.
+
+This applies to planner turns. Native shortcuts can handle some requests earlier. Ambiguous, unsupported and visual tasks keep the normal screenshot path. Action safety and outcome verification can still use images independently. For testing, use a shared app with two screens and different button labels. Check the turn log for `compact=true` on each press and check that an ambiguous label uses the regular planner.
