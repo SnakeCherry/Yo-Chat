@@ -516,3 +516,38 @@ def test_a_change_stamped_with_the_dispatch_time_still_counts_as_a_change():
     _screen_moves_after_each_action(brain)
     result = asyncio.run(brain.run("submit the form"))
     assert result.status == "done" and result.turns == 1 and len(provider.calls) == 1
+
+
+def test_background_motion_does_not_confirm_a_click():
+    from freefall.commands import parse_line
+
+    async def check():
+        brain, *_ = make([], app_response_timeout_s=0.015, dry_run=False)
+        brain._last_dispatch_t = 1
+        brain._last_mutating_cmd = parse_line("click 10 10")
+        brain._changes_at_mutation = brain.ring.changes
+        brain._seq_at_mutation = brain.ring.seq
+        motion = brain.ring.push(Frame(b"video", 1280, 831, 2, meta={"motion_only": True}))
+        assert await brain._settle()
+        assert motion.changed and brain.ring.changes == 2
+        assert not brain._moved_since_mutation(1)
+        edit = brain.ring.push(Frame(b"text", 1280, 831, 3, meta={"captured": 3}))
+        assert await brain.ring.wait_change_after(1, 0.01) is edit
+        assert brain._moved_since_mutation(1)
+        assert not brain._moved_since_mutation(4)
+
+    asyncio.run(check())
+
+
+def test_late_motion_hint_before_acknowledgement_is_respected():
+    async def check():
+        ring = FrameRing()
+        video = ring.push(Frame(b"video", 640, 480, 2, meta={"client_ts": 2}))
+        wait = asyncio.create_task(ring.wait_change_after(1, 0.5))
+        await asyncio.sleep(0)
+        video.meta.update(motion_only=True, meta_received=True)
+        ring.notify()
+        edit = ring.push(Frame(b"new", 640, 480, 3, meta={"meta_received": True}))
+        assert await wait is edit
+
+    asyncio.run(check())

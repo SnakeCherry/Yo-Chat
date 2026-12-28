@@ -12,6 +12,9 @@ import Foundation
 /// verified on a frame from before the action until something else moved.
 public struct FrameGate {
     public static let cols = 256, rows = 160
+    private var motion = VisualMotion()
+    private var size: CGSize?
+    private(set) var motionOnly = false
     public var threshold: Int
     public private(set) var last: [UInt8]?
 
@@ -35,17 +38,26 @@ public struct FrameGate {
 
     /// Feed a grid; returns nil when unchanged, else the changed rect
     /// `[x, y, w, h]` in a `width` x `height` frame.
-    public mutating func feed(_ grid: [UInt8], width: Int, height: Int) -> [Int]? {
+    public mutating func feed(_ grid: [UInt8], width: Int, height: Int,
+                              time: Double = ProcessInfo.processInfo.systemUptime) -> [Int]? {
+        let current = CGSize(width: width, height: height)
+        if size != current { reset(); size = current }
+        motionOnly = false
         guard let prev = last, prev.count == grid.count else {
             last = grid
             return [0, 0, width, height]
         }
+        var touched: UInt64 = 0
         var minC = Int.max, minR = Int.max, maxC = -1, maxR = -1
         for i in 0..<grid.count where abs(Int(grid[i]) - Int(prev[i])) > threshold {
             let r = i / Self.cols, c = i % Self.cols
+            touched |= UInt64(1) << (r * 6 / Self.rows * 8 + c * 8 / Self.cols)
             minC = min(minC, c); maxC = max(maxC, c); minR = min(minR, r); maxR = max(maxR, r)
         }
-        guard maxC >= 0 else { return nil }
+        guard maxC >= 0 else { motion = VisualMotion(); return nil }
+        if grid.count == Self.cols * Self.rows {
+            motionOnly = motion.repeated(prev, grid, touched: touched, time: time)
+        }
         // Keep the baseline until a change is reported so successive small
         // updates can accumulate instead of disappearing into heartbeats.
         last = grid
@@ -54,5 +66,6 @@ public struct FrameGate {
         return [x, y, Int(Double(maxC + 1) * cw) - x, Int(Double(maxR + 1) * rh) - y]
     }
 
-    public mutating func reset() { last = nil }
+    mutating func resetMotion() { motion = VisualMotion(); motionOnly = false }
+    public mutating func reset() { last = nil; resetMotion() }
 }

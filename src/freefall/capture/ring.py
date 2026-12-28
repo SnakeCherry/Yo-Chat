@@ -121,11 +121,9 @@ class FrameRing:
         before the acknowledgement does, and one captured before the input
         never counts, however late it arrives.
 
-        Clients send a frame's JPEG before its `media.frame.meta`. With
-        `client_t`, a frame whose meta has not arrived yet is not judged by its
-        arrival time at once: it waits up to META_GRACE_S for `captured`, so a
-        late frame captured before the input is not taken in that gap. A client
-        that sends no metadata at all only costs that wait."""
+        Client JPEGs precede their metadata. Wait up to META_GRACE_S for
+        the capture time and motion hint. Local frames need no such wait.
+        Sustained motion remains in the ring for stale-input checks."""
         loop = asyncio.get_running_loop()
         seen: dict[int, float] = {}
         timers: dict[int, asyncio.TimerHandle] = {}
@@ -135,9 +133,9 @@ class FrameRing:
             self.notify()
 
         def shows(f: Frame) -> bool:
-            if not (f.changed and shows_after(f, t, client_t)):
+            if not f.changed or f.meta.get("motion_only") is True or not shows_after(f, t, client_t):
                 return False
-            if client_t is None or "captured" in f.meta or f.meta.get("meta_received"):
+            if (client_t is None and "client_ts" not in f.meta) or "captured" in f.meta or f.meta.get("meta_received"):
                 return True
             now = loop.time()
             end = seen.setdefault(id(f), now) + META_GRACE_S

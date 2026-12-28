@@ -8,7 +8,7 @@ the screen; its function calls become Freefall line commands.
                           │   act / find / check / say / task   -> client bubble, speaker
                           │     │      │      │            └─ delegate -> planner loop
                           │     │      │      └─ Decider (Decisions API)
-                          │     │      └─ Resolver: AX tree -> grounding model
+                          │     │      └─ Resolver: AX tree -> OCR -> grounding model
                           │     └─ Session.live_act -> safety gate -> computer.commands
 """
 
@@ -31,6 +31,7 @@ from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
+from .conditions import Condition, Unverified, observe
 
 LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
@@ -41,6 +42,7 @@ Tools:
     click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
     type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
+  Verify intermediate results inside act with wait_for "Download", wait_gone "Uploading", wait_enabled "Continue", wait_text "Export complete", wait_window "Finder" (app name), or wait_change "Progress" (unique named control). Optional timeout in ms, default 5000, max 10000. Use exact labels. These checks use Accessibility and halt the batch on failure. Never repeat a completed action just because verification failed.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
@@ -563,6 +565,8 @@ class LiveAgent:
                     f = self.refs.get(m.group(3))
                     if f is None:
                         return None, f"unknown ref {m.group(3)}"
+                if not f.current(self.s.ring.newest()):
+                    return None, "screen changed, find the target again"
                 parts.append(f"{f.x} {f.y}")
                 pos = m.end()
             parts.append(resolved[pos:])
@@ -581,7 +585,8 @@ class LiveAgent:
             )
             for x, y in pts:
                 near = any(
-                    abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX for f in self.refs.values()
+                    abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX
+                    and f.current(frame) for f in self.refs.values()
                 )
                 if not near:
                     return None, f'{line!r}: use @"description" or a find ref, not raw coordinates'
@@ -598,6 +603,12 @@ class LiveAgent:
         if len(lines) > ACT_LINE_LIMIT:
             return {"ok": False, "done": [], "error": f"act accepts at most {ACT_LINE_LIMIT} lines. No lines ran."}
         batch = tuple(lines)  # the checked batch, unchanged across awaits
+        try:
+            conditions = [Condition.parse(line) for line in batch]
+            if any(conditions) and "ax.query" not in self.s.capabilities:
+                raise Unverified("Accessibility checks unavailable")
+        except Unverified as exc:
+            return {"ok": False, "done": [], "error": str(exc)}
         done: list[str] = []
         denials = self.denials
         async with self.act_lock:
@@ -613,7 +624,22 @@ class LiveAgent:
                         "done": done,
                         "error": "busy: another action is running (task stop to cancel it)",
                     }
-                for line in batch:
+                before = None
+                for index, line in enumerate(batch):
+                    try:
+                        condition = conditions[index]
+                        if condition:
+                            await condition.verify(self.resolver, self.s, before)
+                            done.append(f"wait_{condition.kind} (ok)")
+                            before = None
+                            continue
+                        following = conditions[index + 1] if index + 1 < len(batch) else None
+                        if following and following.kind == "change":
+                            # A fast reaction can finish before the action ACK.
+                            before = await observe(self.s)
+                            following.state(before)
+                    except Unverified as exc:
+                        return {"ok": False, "done": done, "error": str(exc)}
                     resolved, err = await self._resolve_line(line.strip())
                     if err:
                         return {"ok": False, "done": done, "error": err}
@@ -645,6 +671,8 @@ class LiveAgent:
                     return {"ok": False, "error": f"could not find {desc or m.group(3)!r} on screen"}
                 if desc:
                     self._ref(f)
+                if not f.current(self.s.ring.newest()):
+                    return {"ok": False, "error": "screen changed, find the target again"}
                 line = line[: m.start()] + f"{f.x} {f.y}" + line[m.end() :]
             p = parse_line(line, width=frame.width if frame else None, height=frame.height if frame else None)
             if not isinstance(p, Command) or p.verb not in draw.ALL_DRAW_VERBS:

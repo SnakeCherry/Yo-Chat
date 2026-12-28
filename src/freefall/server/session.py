@@ -901,6 +901,8 @@ class Session:
                         f.meta.update(
                             {k: d[k] for k in ("display", "scale", "changed_rect", "region", "windows") if k in d}
                         )
+                        if d.get("motion_only") is True:
+                            f.meta["motion_only"] = True
                         # When the pixels were captured (client clock). Only a
                         # real time at or before the frame's own `ts` counts:
                         # _settle trusts it to place the frame after an input.
@@ -2126,6 +2128,11 @@ class Session:
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when
         one is set; the frontmost app only without a target), in frame px."""
+        reply = await self.ax_snapshot()
+        return reply["elements"] if reply else None
+
+    async def ax_snapshot(self):
+        """One scoped reply, including window and traversal evidence for waits."""
         key = "ax_" + uuid.uuid4().hex
         reply = await self.request(key, "ax.query", 2.0, query_id=key)
         if not reply:
@@ -2135,7 +2142,8 @@ class Session:
         self.ax_frame = reply.get("frame")
         if self.frame_guard is not None:
             self.frame_guard.learn(self.ax_frame, self.ax_windows)
-        return [e for e in reply.get("elements", []) if isinstance(e, dict)]
+        elements = [e for e in reply.get("elements", []) if isinstance(e, dict)]
+        return dict(reply, elements=elements, windows=self.ax_windows)
 
     async def refresh_guard(self):
         """Fetch window rects for the client's newest frame size; the guard
