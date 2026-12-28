@@ -563,6 +563,8 @@ class LiveAgent:
                     f = self.refs.get(m.group(3))
                     if f is None:
                         return None, f"unknown ref {m.group(3)}"
+                if not f.current(self.s.ring.newest()):
+                    return None, "screen changed, find the target again"
                 parts.append(f"{f.x} {f.y}")
                 pos = m.end()
             parts.append(resolved[pos:])
@@ -581,7 +583,8 @@ class LiveAgent:
             )
             for x, y in pts:
                 near = any(
-                    abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX for f in self.refs.values()
+                    abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX
+                    and f.current(frame) for f in self.refs.values()
                 )
                 if not near:
                     return None, f'{line!r}: use @"description" or a find ref, not raw coordinates'
@@ -645,6 +648,8 @@ class LiveAgent:
                     return {"ok": False, "error": f"could not find {desc or m.group(3)!r} on screen"}
                 if desc:
                     self._ref(f)
+                if not f.current(self.s.ring.newest()):
+                    return {"ok": False, "error": "screen changed, find the target again"}
                 line = line[: m.start()] + f"{f.x} {f.y}" + line[m.end() :]
             p = parse_line(line, width=frame.width if frame else None, height=frame.height if frame else None)
             if not isinstance(p, Command) or p.verb not in draw.ALL_DRAW_VERBS:

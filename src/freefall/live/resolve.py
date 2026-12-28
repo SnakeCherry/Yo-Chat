@@ -13,6 +13,7 @@ target and this module finds it.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 import time
 from dataclasses import dataclass
@@ -108,15 +109,25 @@ def words(text: str) -> list[str]:
     return out
 
 
+def frame_key(frame: Frame | None):
+    if frame is None:
+        return None
+    return (frame.display, frame.width, frame.height, hashlib.sha256(frame.jpeg).digest())
+
+
 @dataclass
 class Found:
     x: int
     y: int
     label: str
-    via: str  # "ax" | "grounder:<name>"
+    via: str  # "ax" | "ax+choice" | "ocr" | "grounder:<name>"
     ms: float
     score: float = 1.0
     role: str = ""
+    ocr_frame: tuple | None = None
+
+    def current(self, frame: Frame | None) -> bool:
+        return self.ocr_frame is None or self.ocr_frame == frame_key(frame)
 
     def as_dict(self) -> dict[str, Any]:
         return {"x": self.x, "y": self.y, "label": self.label, "via": self.via, "ms": round(self.ms, 1)}
