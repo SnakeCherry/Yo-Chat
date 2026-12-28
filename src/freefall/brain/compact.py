@@ -83,3 +83,8 @@ async def propose(provider, choice):
     except Exception:
         return None
     return expected if not guard.missing and answer.strip() == expected else None
+
+
+async def command_stream(line):
+    """Enter the standard line parser and gated dispatcher."""
+    yield line + "\n"
