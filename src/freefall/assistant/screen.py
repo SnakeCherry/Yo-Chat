@@ -16,11 +16,18 @@ class Target:
 
 
 def parse(text):
-    parts = re.split(r",? (?:and )?then ", normal(text).rstrip(".!?"))
+    if len(text) > 420 or not text.isprintable():
+        return ()
+    text = normal(text).rstrip(".!?")
+    if not text.startswith(("click ", "find ", "press ", "wait ")):
+        return ()
+    parts = re.split(r",? (?:and )?then ", text)
     if len(parts) > 3:
         return ()
     steps = []
     for part in parts:
+        if re.search(r"\b(?:if|unless|except|before|after|or|not|never|don['’]t|then)\b|[;,]", part):
+            return ()
         if match := re.fullmatch(r"wait for (.{1,100})", part):
             steps.append(Condition("for", match[1], 5))
         elif match := re.fullmatch(r"wait until (.{1,100}?) (appears|disappears|is enabled)", part):
@@ -53,6 +60,7 @@ async def run(session, brain, steps):
     bundle = session.state.get("frontmost_bundle")
     app = None
     previous = None
+    origin = session.ring.newest()
 
     def check(obs=None):
         nonlocal app
@@ -61,7 +69,7 @@ async def run(session, brain, steps):
                 raise Unverified("Application changed during voice command.")
             app = obs["app"]
         frame = session.ring.newest()
-        if (not frame or session.frame_hold(frame) or session.stopping or session.guard_tripped()
+        if (not frame or not origin or session.frame_hold(origin) or session.frame_hold(frame) or session.stopping or session.guard_tripped()
                 or brain.interrupted.is_set() or brain.killswitch.stopped
                 or (not session.target_app and session.state.get("frontmost_bundle") != bundle)):
             raise Unverified("Screen or focus changed. Repeat the command.")
@@ -104,7 +112,7 @@ async def run(session, brain, steps):
             ):
                 raise Unverified("This control needs manual review.")
         lines.append(f"click {x} {y}")
-        await brain.raw(lines[-1:])
+        await brain.raw([lines[-1]])
         result = brain.timings[-1].extra
         if result.get("error") or result.get("verdict") == "deny":
             break

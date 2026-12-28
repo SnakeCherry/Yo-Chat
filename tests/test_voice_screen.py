@@ -104,3 +104,26 @@ def test_denial_stops_chain(voice):
     run(voice, "click Next then click Finish")
     b.raw.assert_awaited_once()
     s.ax_snapshot.assert_awaited_once()
+
+
+@pytest.mark.parametrize("text", ["click Next then click Finish if ready", "wait for Next then click A or B",
+                                  "click Next then click Finish unless cancelled", "click Next\nthen click Finish"])
+def test_never_dispatch_prefix_of_conditional_plan(text):
+    assert not screen.parse(text)
+
+
+def test_wait_pins_app_even_without_bundle_metadata(voice):
+    s, b = voice
+    obs = snapshot(button("Next"))
+    s.ax_snapshot.side_effect = [obs, dict(obs, app="Different")]
+    with pytest.raises(screen.Unverified, match="Application changed"):
+        run(voice, "wait for Next then click Next")
+    b.raw.assert_not_awaited()
+
+
+def test_no_transition_no_second_click(voice):
+    s, b = voice
+    s.ring.wait_for = AsyncMock(return_value=None)
+    with pytest.raises(screen.Unverified, match="No screen change"):
+        run(voice, "click Next then click Finish")
+    b.raw.assert_awaited_once()
