@@ -35,8 +35,8 @@ def templates(kind):
         image = Image.new("L", (64, 64))
         draw = ImageDraw.Draw(image)
         if kind == "plus":
-            draw.line((32, 4, 32, 60), 255, stroke)
-            draw.line((4, 32, 60, 32), 255, stroke)
+            draw.line((31, 4, 31, 59), 255, stroke)
+            draw.line((4, 31, 59, 31), 255, stroke)
         elif kind == "search":
             draw.ellipse((4, 4, 46, 46), outline=255, width=stroke)
             draw.line((40, 40, 59, 59), 255, stroke)
