@@ -57,3 +57,18 @@ def test_no_images_or_extra_commands(reply):
     assert result == ("press #42" if reply == "press #42" else None)
     assert planner.calls[0]["images"] == 0
     assert "secret" not in planner.calls[0]["messages"][1].content
+
+
+def test_stop_cancels_selection_without_fallback():
+    from freefall.providers.fake import FakeProvider
+
+    async def run():
+        provider = FakeProvider(script=["press #42"], first_token_s=5)
+        choice = compact.choose("Next", controls(), FRAME)
+        task = asyncio.create_task(compact.propose(provider, choice))
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run())
