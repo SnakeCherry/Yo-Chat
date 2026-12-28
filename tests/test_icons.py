@@ -148,3 +148,21 @@ def test_cache_per_image_and_ax_shortcut(monkeypatch):
     frame = picture("gear", inverse=True)
     assert asyncio.run(resolver.find("gear icon")).via == "icon"
     assert scan.call_count == 2
+
+
+def test_capture_pause_during_detection_discards_result(monkeypatch):
+    import asyncio
+    from freefall.live import spatial
+    from freefall.live.resolve import Resolver
+
+    current = picture("gear")
+
+    def pause(frame, kind):
+        nonlocal current
+        current = None
+        return detect(frame, kind)
+
+    monkeypatch.setattr(spatial, "detect", pause)
+    resolver = Resolver(None, None, lambda: current)
+    assert asyncio.run(resolver.find("gear icon")) is None
+    assert resolver.stats["miss"] == 1
