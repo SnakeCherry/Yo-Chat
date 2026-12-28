@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass
 
+from .ocr import RISKY
 from ..live import regions, spatial
 from ..live.conditions import Condition, Unverified, normal, observe
 from ..live.resolve import frame_key
@@ -83,7 +84,12 @@ async def run(session, brain, steps):
     app = None
     previous = None
 
-    def check():
+    def check(obs=None):
+        nonlocal app
+        if obs:
+            if app and app != obs["app"]:
+                raise Unverified("Application changed during voice command.")
+            app = obs["app"]
         frame = session.ring.newest()
         if (not frame or session.frame_hold(frame) or session.stopping or session.guard_tripped()
                 or brain.interrupted.is_set() or brain.killswitch.stopped
@@ -91,6 +97,8 @@ async def run(session, brain, steps):
             raise Unverified("Screen or focus changed. Repeat the command.")
         return frame
 
+    if any(isinstance(step, Target) and not step.highlight and RISKY.search(step.name) for step in steps):
+        raise Unverified("This command needs manual review.")
     for step in steps:
         check()
         if isinstance(step, Condition):
@@ -103,10 +111,9 @@ async def run(session, brain, steps):
                 raise Unverified("No screen change after the click.")
         frame = check()
         obs = await observe(session)
-        if (obs.get("frame") != [frame.width, frame.height] or obs.get("complete") is not True
-                or (app and app != obs["app"])):
+        check(obs)
+        if obs.get("frame") != [frame.width, frame.height] or obs.get("complete") is not True:
             raise Unverified("The app changed or its control list is incomplete.")
-        app = obs["app"]
         xy = await point(step.name, obs["elements"], frame)
         current = check()
         if current is not frame and frame_key(current) != frame_key(frame):
@@ -118,6 +125,14 @@ async def run(session, brain, steps):
             await session.emit("ink.draw", shape="circle", params=dict(x=x-14, y=y-14, w=28, h=28),
                                color="#4285ff", ttl_ms=900)
             continue
+        for el in obs["elements"]:
+            rect = regions.box(el, frame)
+            if not rect or not rect.contains(xy) or el.get("hidden"):
+                continue
+            if spatial.blocked(el) or any(
+                RISKY.search(normal(el.get(k))) for k in ("title", "label", "help", "placeholder", "dialog", "ancestor")
+            ):
+                raise Unverified("This control needs manual review.")
         lines.append(f"click {x} {y}")
         await brain.raw(lines[-1:])
         result = brain.timings[-1].extra

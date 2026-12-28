@@ -1533,12 +1533,12 @@ class Session:
                     else:
                         await self.assistant_notice("Use a new nickname and a registered destination.")
                     return
-                if self.owner and not self.local and screen.parse(request := router.strip(text)):
+                if self.owner and not self.local and screen.parse(text):
                     if ("ax.query" not in self.capabilities or self.guard_tripped()
                             or (mode or self.mode) not in ("drive", "background")):
                         await self.assistant_notice("Screen commands need Drive or Background with Accessibility.")
                         return
-                    return self.start_instant(text, instant.Intent("screen", text=request), mode, decider,
+                    return self.start_instant(text, instant.Intent("screen", text=text), mode, decider,
                                               user=user, route="Native")
                 frame = self.ring.newest()
                 if frame and self.target_app and not self.local:

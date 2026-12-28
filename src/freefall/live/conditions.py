@@ -62,6 +62,8 @@ class Condition:
                         previous_app = None
                         await asyncio.sleep(POLL)
                         continue
+                    if check:
+                        check(obs)
                     app = normal(obs.get("app"))
                     matches = self.matches(obs)
                     if self.kind == "for" and matches:
