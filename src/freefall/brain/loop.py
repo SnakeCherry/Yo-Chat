@@ -2111,12 +2111,17 @@ class Brain:
         changes = getattr(self.ring, "changes", 0)
         if c0 is None or changes <= c0:
             return False
-        if client_t is None or self._seq_at_mutation is None:
+        if self._seq_at_mutation is None:
             return True
         new = [f for f in self.ring.latest(1 << 16) if f.changed and f.seq > self._seq_at_mutation]
         if len(new) < changes - c0:
             return True  # some fell out of the ring: their capture time is unknown
         for f in new:
+            # Keep raw change counts intact for stale-input and replan checks.
+            if f.meta.get("motion_only") is True:
+                continue
+            if client_t is None:
+                return True
             cap = f.meta.get("captured")
             if not isinstance(cap, (int, float)) or isinstance(cap, bool) or cap >= client_t:
                 return True

@@ -198,3 +198,9 @@ The wake spotter listens to the microphone both as it is and turned up, so a qui
 An MP3 started with “play …” repeats until you say “stop the music”. Shuffle and other file types play once.
 
 “Close DaVinci Resolve” quits it (it has no window close button YoChat can press). Resolve still asks about unsaved work.
+
+### Visual motion and action checks
+
+ScreenCaptureKit omits the pointer from screenshots. Its position is still available in client state. The existing dense brightness grid continues to report changed rectangles for input safety. For each changed frame the Mac also compares brightness and Sobel edges on a 96 × 54 overview in 48 tiles. Four consecutive changes confined to sustained motion in at most half the tiles can mark a frame with the optional `motion_only` hint. A new change elsewhere, a pause or a change in geometry breaks that classification.
+
+The planner keeps these frames but ignores the hint-marked changes when waiting for a reaction to an action. This is a heuristic. A change inside the same moving tile may be missed, and full-screen video remains eligible as a reaction. To check it, play a small looping animation beside a static form. After the animation has run for several seconds, compare clicking an inert area with typing into the form away from the animation. Only the edit should count as a visible reaction.
