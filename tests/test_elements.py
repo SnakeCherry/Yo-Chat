@@ -445,3 +445,21 @@ def test_compact_navigation_uses_new_table_without_images(monkeypatch):
             assert [call["images"] for call in planner.calls] == [0, 0]
 
     asyncio.run(run())
+
+
+def test_compact_invalid_reply_falls_back_before_dispatch(monkeypatch):
+    planner = FakeProvider(script=["press #2\npress #2", 'done "checked"'])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client(decider="fake") as (ws, s):
+            await send(ws, "ax.elements", **payload(SEARCH))
+            await asyncio.sleep(0.05)
+            await send(ws, "input.text.append", text="press Search")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'done "checked"'
+            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+            await until(ws, "task.updated", state="done")
+            assert planner.calls[0]["images"] == 0 and planner.calls[1]["images"] > 0
+
+    asyncio.run(run())
