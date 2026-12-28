@@ -574,7 +574,7 @@ class Router:
                 i
                 for i, e in table.elements.items()
                 if e.get("role") == "AXButton"
-                and e.get("enabled", True)
+                and locate.available(e)
                 and element_name(e).casefold() == m[1].casefold()
             ]
             if len(matches) == 1:
