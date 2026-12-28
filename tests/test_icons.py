@@ -48,3 +48,39 @@ def test_distractors_and_invalid_frames(kind):
     assert not detect(picture("circle"), kind)
     assert not detect(Frame(b"invalid", 320, 180, 0), kind)
     assert len(detect(picture(kind, count=2), kind)) == 2
+
+
+def control(title, x, y, **kwargs):
+    return dict(title=title, x=x, y=y, w=24, h=24, role="AXButton", **kwargs)
+
+
+def test_spatial_directions_and_ties():
+    from freefall.live.spatial import nearest, Box
+
+    anchor = Box(80, 80, 20, 20)
+    boxes = [Box(x, y, 20, 20) for x, y in [(45, 80), (115, 80), (80, 45), (80, 115)]]
+    for relation, expected in zip(("left of", "right of", "above", "below"), boxes):
+        assert nearest(boxes, anchor, relation) == expected
+    assert nearest(boxes, anchor, "beside") is None
+    assert nearest([Box(280, 80, 20, 20)], anchor, "near") is None
+    assert nearest([anchor], anchor, "next to") is None
+
+
+def test_anchor_alias_and_local_pixels():
+    import asyncio
+    from freefall.live import spatial
+
+    request = spatial.parse("the little gear next to my profile picture")
+    frame = picture("gear", count=2)
+    avatar = control("Avatar", 90, 54)
+    def run(*elements):
+        return asyncio.run(spatial.locate(request, elements, frame))
+
+    assert run() is None
+    assert run(avatar, control("Profile", 150, 54)) is None
+    box, via = run(avatar)
+    assert via == "icon" and box.center[0] < 80
+    assert run(avatar, control("Locked", 44, 54, enabled=False)) is None
+    assert run(avatar, control("Settings", 125, 54, enabled=False)) is None
+    box, via = run(avatar, control("Settings", 125, 54))
+    assert via == "ax_spatial" and box.x == 125
