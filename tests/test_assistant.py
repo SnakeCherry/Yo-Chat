@@ -1787,3 +1787,18 @@ def test_voice_latency_to_first_ack_without_content(router, monkeypatch, mode):
     assert first["mode"] == mode and first["acknowledged"]
     assert any("ax_ms" in r for r in rows)
     assert f"{mode} acknowledged 1/1" in metrics.report(path)
+
+
+def test_count_transcribed_routes_once_and_keep_unclassified(tmp_path):
+    from freefall.assistant.metrics import report
+
+    path = tmp_path / "timings.jsonl"
+    rows = [
+        dict(route="Voice", request="a", transcription_ms=10),
+        dict(route="Voice", request="b", transcription_ms=20),
+        dict(route="Spark", request="a", routing_ms=4),
+        dict(route="Native", request="a", action="ocr_click"),
+        dict(route="Spark", request="typed", outcome="done"),
+    ]
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    assert "Native 1, Local 0, Spark 0, unclassified 1" in report(path)
