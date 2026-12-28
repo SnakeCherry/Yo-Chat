@@ -76,3 +76,41 @@ def test_cancel(agent):
             await task
     asyncio.run(run())
     agent.s.live_act.assert_not_called()
+
+
+def test_motion_during_query_wakes_fresh_ax_not_authority(agent, monkeypatch):
+    from freefall.capture.ring import FrameRing
+    from freefall.types import Frame
+
+    monkeypatch.setattr(conditions, "POLL", 10)
+    s = agent.s
+    s.ring = FrameRing()
+
+    async def query():
+        if s.ax_snapshot.await_count == 1:
+            s.ring.push(Frame(b"x", 20, 20, 1))
+            return snapshot(enabled=False)
+        return snapshot(enabled=True)
+
+    s.ax_snapshot.side_effect = query
+    asyncio.run(conditions.Condition("enabled", "continue", 1).verify(agent.resolver, s))
+    assert s.ax_snapshot.await_count == 2
+
+
+def test_unchanged_frame_does_not_trigger_query(agent, monkeypatch):
+    from freefall.capture.ring import FrameRing
+    from freefall.types import Frame
+
+    monkeypatch.setattr(conditions, "POLL", 10)
+    s = agent.s
+    s.ring = FrameRing()
+
+    async def query():
+        s.ring.push(Frame(b"x", 20, 20, 1, changed=False))
+        return snapshot(enabled=False)
+
+    s.ax_snapshot.side_effect = query
+    with pytest.raises(conditions.Unverified, match="timed out"):
+        asyncio.run(conditions.Condition("enabled", "continue", .03).verify(agent.resolver, s))
+    assert s.ax_snapshot.await_count == 1
+    assert not s.ring._waiters
