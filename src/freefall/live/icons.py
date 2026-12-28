@@ -52,6 +52,23 @@ def templates(kind):
     return masks
 
 
+def toothed(mask):
+    # Compare the outer radius of adjacent spokes. A thick circular ring
+    # can score highly against a gear silhouette but has no teeth.
+    w, h = mask.size
+    radii = []
+    for i in range(32):
+        theta = math.pi * i / 16
+        dx, dy = math.cos(theta), math.sin(theta)
+        for r in range(18, 6, -1):
+            x = round((w - 1) * (0.5 + dx * r / 32))
+            y = round((h - 1) * (0.5 + dy * r / 32))
+            if 0 <= x < w and 0 <= y < h and mask.getpixel((x, y)):
+                radii.append(r)
+                break
+    return len(radii) == 32 and sum(abs(radii[i] - radii[i-2]) >= 2 for i in range(32)) >= 12
+
+
 def similarity(mask, kind):
     bits = int.from_bytes(silhouette(mask), "big")
     return max((bits & ref).bit_count() / (bits | ref).bit_count() for ref in templates(kind))
@@ -115,7 +132,7 @@ def detect(frame, kind):
                     return []
                 x, y, w, h = box.x, box.y, box.w, box.h
                 crop = mask.crop((x, y, x + w, y + h))
-                if similarity(crop, kind) >= 0.72:
+                if similarity(crop, kind) >= 0.72 and (kind != "gear" or toothed(crop)):
                     hits.append(box)
         return hits
     except (OSError, ValueError, Image.DecompressionBombError):

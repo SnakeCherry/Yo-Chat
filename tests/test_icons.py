@@ -117,3 +117,12 @@ def test_ambiguous_icons_never_fall_through_to_a_guess():
     resolver = Resolver(None, model, lambda: frame)
     assert asyncio.run(resolver.find("plus icon")) is None
     model.locate.assert_not_called()
+
+
+@pytest.mark.parametrize("width", [10, 12, 14])
+def test_round_progress_ring_is_not_a_gear(width):
+    image = Image.new("L", (64, 64), 255)
+    ImageDraw.Draw(image).ellipse((6, 6, 56, 56), outline=0, width=width)
+    buf = BytesIO()
+    image.save(buf, "JPEG")
+    assert not detect(Frame(buf.getvalue(), 64, 64, 0), "gear")
