@@ -84,3 +84,36 @@ def test_anchor_alias_and_local_pixels():
     assert run(avatar, control("Settings", 125, 54, enabled=False)) is None
     box, via = run(avatar, control("Settings", 125, 54))
     assert via == "ax_spatial" and box.x == 125
+
+
+def test_resolver_without_inference_and_stale_reference():
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+    from freefall.live.agent import LiveAgent
+    from freefall.live.resolve import Resolver
+
+    frame = picture("gear", count=2)
+    session = Mock()
+    session.ring.newest.return_value = frame
+    ax = AsyncMock(return_value=[control("Avatar", 90, 54)])
+    model = AsyncMock()
+    resolver = Resolver(ax, model, session.ring.newest)
+    agent = LiveAgent(session, Mock(), resolver, None)
+    line, error = asyncio.run(agent._resolve_line('click @"gear next to my profile picture"'))
+    assert error is None and line == "click 56 66"
+    session.ring.newest.return_value = picture("search")
+    assert asyncio.run(agent._resolve_line("click @t1"))[0] is None
+    assert asyncio.run(agent._resolve_line("click 56 66"))[0] is None
+    model.locate.assert_not_called()
+
+
+def test_ambiguous_icons_never_fall_through_to_a_guess():
+    import asyncio
+    from unittest.mock import AsyncMock
+    from freefall.live.resolve import Resolver
+
+    frame = picture("plus", count=2)
+    model = AsyncMock()
+    resolver = Resolver(None, model, lambda: frame)
+    assert asyncio.run(resolver.find("plus icon")) is None
+    model.locate.assert_not_called()
