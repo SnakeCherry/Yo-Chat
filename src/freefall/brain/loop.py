@@ -1705,10 +1705,14 @@ class Brain:
             choice = compact.choose(self._compact_steps[0], table, frame)
             if choice:
                 line = await compact.propose(self.provider, choice)
-                if self._stopping() or self.task != task or self.elements.latest is not table or self.ring.newest() is not frame:
+                if (self._stopping() or self.task != task or self.elements.latest is not table
+                        or self.ring.newest() is not frame):
                     self.feedback.append("Screen or request changed during selection. Recheck before acting.")
                     return 0, True
         if not line:
+            if self._compact_steps and self.confirmed:
+                self.feedback.append("Earlier presses are recorded in the action history. Do not replay them. "
+                                     "Remaining labels: " + ", ".join(self._compact_steps))
             self._compact_steps = ()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
         # feedback clock: this request includes the frames that showed earlier effects
@@ -1719,57 +1723,60 @@ class Brain:
                 and t.extra.get("app_frame_seq", 1 << 30) <= frame.seq
             ):
                 t.feedback_t = request_t
-        if self.extra_images:
-            # The number of full screenshots is only known on this turn.
-            zooms = ". ".join(
-                f"Image {i} shows {crop.label}" for i, crop in enumerate(self.extra_images, len(frames) + 1)
+        if line:
+            logged = choice.controls
+        else:
+            if self.extra_images:
+                # The number of full screenshots is only known on this turn.
+                zooms = ". ".join(
+                    f"Image {i} shows {crop.label}" for i, crop in enumerate(self.extra_images, len(frames) + 1)
+                )
+                self.feedback.append(
+                    f"Use image {len(frames)} for screen coordinates. "
+                    f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
+                )
+            cursor_px = self._cursor_px(frame)
+            a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
+            parts = dict(
+                task=self.task,
+                frame=frame,
+                turn=turn,
+                max_turns=self.cfg.max_turns,
+                held=self.executor.held.describe(),
+                confirmed=self.confirmed,
+                feedback=self.feedback,
+                tasks_summary=self.tasks.summary(),
+                notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
+                transcript=self.transcript,
+                cursor_px=cursor_px,
+                hints=self.hints,
+                dry_run=self.cfg.dry_run,
+                space=self.space,
+                elements=table.lines(self.space) if table else None,
+                elements_truncated=bool(table and table.truncated),
+                guide=self.cfg.guide,
+                app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
             )
-            self.feedback.append(
-                f"Use image {len(frames)} for screen coordinates. "
-                f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
+            context = build_context(**parts)
+            # Private hints (the user's memory) and per-app notes reach the model but never the run log.
+            logged = build_context(
+                **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
             )
-        cursor_px = self._cursor_px(frame)
-        a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
-        parts = dict(
-            task=self.task,
-            frame=frame,
-            turn=turn,
-            max_turns=self.cfg.max_turns,
-            held=self.executor.held.describe(),
-            confirmed=self.confirmed,
-            feedback=self.feedback,
-            tasks_summary=self.tasks.summary(),
-            notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
-            transcript=self.transcript,
-            cursor_px=cursor_px,
-            hints=self.hints,
-            dry_run=self.cfg.dry_run,
-            space=self.space,
-            elements=table.lines(self.space) if table else None,
-            elements_truncated=bool(table and table.truncated),
-            guide=self.cfg.guide,
-            app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
-        )
-        context = build_context(**parts)
-        # Private hints (the user's memory) and per-app notes reach the model but never the run log.
-        logged = build_context(
-            **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
-        )
-        self.feedback = []
-        images = list(frames) + self.extra_images
-        self.extra_images = []
-        prompt = system_prompt(
-            self.space,
-            pointer=self.pointer is not None and not self.cfg.guide,
-            elements=bool(table),
-            guide=self.cfg.guide,
-            platform=self.cfg.platform,
-            language=self.cfg.language,
-            app_client=self.cfg.app_client,
-            draw=self.cfg.draw,
-            draw_visible=self.cfg.draw_visible,
-        )
-        messages = [Message("system", prompt), Message("user", context)]
+            self.feedback = []
+            images = list(frames) + self.extra_images
+            self.extra_images = []
+            prompt = system_prompt(
+                self.space,
+                pointer=self.pointer is not None and not self.cfg.guide,
+                elements=bool(table),
+                guide=self.cfg.guide,
+                platform=self.cfg.platform,
+                language=self.cfg.language,
+                app_client=self.cfg.app_client,
+                draw=self.cfg.draw,
+                draw_visible=self.cfg.draw_visible,
+            )
+            messages = [Message("system", prompt), Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
@@ -1780,7 +1787,7 @@ class Brain:
             frame_seq=frame.seq,
             frame_t=frame.t,
             request_t=request_t,
-            context=choice.controls if line else logged,
+            context=logged,
             compact=bool(line),
             elements=len(table) if table else 0,
         )
@@ -2301,7 +2308,9 @@ class Brain:
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
-        self._compact_steps = compact.parse_steps(task) if self.elements and not self.cfg.guide else ()
+        self._compact_steps = (
+            compact.parse_steps(task) if self.elements and not self.cfg.guide and not self.task_from_partial else ()
+        )
         start = self.clock.now()
         if self.tasks.active() is None:
             if self.note_task_id is None:
