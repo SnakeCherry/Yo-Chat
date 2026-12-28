@@ -644,3 +644,20 @@ def test_session_create_rejects_malformed_displays(display):
             await session.close()
 
     asyncio.run(run())
+
+
+def test_motion_hint_keeps_frame_available_but_does_not_confirm_input():
+    async def run():
+        async with client() as (ws, session):
+            before = session.ring.newest()
+            await ws.send(frame(18, "black"))
+            await send(ws, "media.frame.meta", seq=18, display=7, motion_only=True)
+            video = await session.ring.wait_for(lambda f: f.seq == 18 and f.meta.get("meta_received"), 1)
+            assert video.changed and video.meta["motion_only"] is True
+            assert await session.ring.wait_change_after(before.t, 0.01) is None
+            await ws.send(frame(19, "blue"))
+            await send(ws, "media.frame.meta", seq=19, display=7)
+            reaction = await session.ring.wait_change_after(before.t, 1)
+            assert reaction.seq == 19
+
+    asyncio.run(run())

@@ -204,3 +204,9 @@ An MP3 started with “play …” repeats until you say “stop the music”. S
 When capture is bound to one app, YoChat keeps its numbered Accessibility controls in memory. On an unchanged frame it can reuse the last table for up to three seconds. A changed frame, a change in capture geometry or an Accessibility notification requires a new read on the next permitted frame. If observation is unavailable, YoChat reads the table on every frame. Live target queries still use a fresh lookup.
 
 To check this without voice, share one app and leave its window still. Compare the frame count with the client’s `elementReads` samples. With notifications available, idle frames should outnumber table reads. Open a menu, change focus, then move the window. Check that the next table reflects each change. Stop sharing and verify that old numbered references no longer work.
+
+### Visual motion and action checks
+
+ScreenCaptureKit omits the pointer from screenshots. Its position is still available in client state. The existing dense brightness grid continues to report changed rectangles for input safety. For each changed frame the Mac also compares brightness and Sobel edges on a 96 × 54 overview in 48 tiles. Four consecutive changes confined to sustained motion in at most half the tiles can mark a frame with the optional `motion_only` hint. A new change elsewhere, a pause or a change in geometry breaks that classification.
+
+The planner keeps these frames but ignores the hint-marked changes when waiting for a reaction to an action. This is a heuristic. A change inside the same moving tile may be missed, and full-screen video remains eligible as a reaction. To check it, play a small looping animation beside a static form. After the animation has run for several seconds, compare clicking an inert area with typing into the form away from the animation. Only the edit should count as a visible reaction.

@@ -18,6 +18,7 @@ public struct CapturedFrame: Sendable {
     /// `Mapping` works unchanged.
     public var display: DisplayGeometry
     public var changedRect: [Int]?
+    public var motionOnly = false
     public var cropped = false
     /// Target-app capture: how many of the app's windows the frame shows.
     public var windows: Int?
@@ -27,9 +28,11 @@ public struct CapturedFrame: Sendable {
 
     public var mapping: Mapping { Mapping(shotW: width, shotH: height, display: display) }
     public var meta: FrameMeta {
-        FrameMeta(seq: seq, width: width, height: height, display: display.id, scale: display.scale, changedRect: changedRect,
+        var meta = FrameMeta(seq: seq, width: width, height: height, display: display.id, scale: display.scale, changedRect: changedRect,
                   region: cropped ? [display.x, display.y, display.widthPt, display.heightPt] : nil, windows: windows,
                   captured: captured.map { min($0, ts) })
+        if motionOnly { meta.motion_only = true }
+        return meta
     }
 }
 
@@ -74,6 +77,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     var stream: SCStream?
     let queue = DispatchQueue(label: "freefall.capture")
     var gate = FrameGate()
+    private var motionArea: DisplayGeometry?
+    private var motionWindows: Int?
     var seq: UInt32 = 0
     var lastSent: Double = -1
     let ci = CIContext(options: [.cacheIntermediates: false])
@@ -209,7 +214,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, options.maxFPS.rounded())))
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
-        cfg.showsCursor = true
+        cfg.showsCursor = false  // Pointer location travels separately in client.state.
         cfg.queueDepth = 3
         return cfg
     }
@@ -497,13 +502,18 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func emit(_ pb: CVPixelBuffer, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, captured: Double? = nil) {
         guard !stopped else { return }
+        // A held, failed or redacted frame breaks the animation streak.
+        var accepted = false
+        defer { if !accepted { gate.reset() } }
         let jpeg: Data?
+        let fieldsPresent: Bool
         var windows: Int?
         if options.guardsFrames {
             // Private mode: only while the bound process instance is
             // alive, and only the pixels inside its own window rectangles,
             // whatever the capture filter returned. No window here: send nothing.
             guard let id = bound, boundAlive(id), let fields = maskFields(.app(id.pid)) else { return }
+            fieldsPresent = !fields.isEmpty
             let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
             guard let out = Self.maskedJPEG(image, windows: Self.windowBounds(pid: id.pid),
                                             width: width, height: height, area: area, quality: options.jpegQuality, context: ci)
@@ -514,11 +524,19 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             guard boundAlive(id) else { return }
         } else {
             guard let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier)) else { return }
+            fieldsPresent = !fields.isEmpty
             let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
             jpeg = Self.jpeg(image, quality: options.jpegQuality, context: ci)
         }
         guard let jpeg, !stopped else { return }
-        send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows, captured: captured)
+        let stable = motionArea == area && motionWindows == windows
+        let repeated = stable && !fieldsPresent && gate.motionOnly && changed?.isEmpty == false
+        motionArea = area
+        motionWindows = windows
+        if !stable || fieldsPresent || changed?.isEmpty != false { gate.resetMotion() }
+        accepted = true
+        send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows,
+             captured: captured, motionOnly: repeated)
     }
 
     /// True while the bound process still runs under its pid. Once it exits
@@ -581,12 +599,12 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         return out
     }
 
-    func send(_ jpeg: Data, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, windows: Int?, captured: Double? = nil) {
+    func send(_ jpeg: Data, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, windows: Int?, captured: Double? = nil, motionOnly: Bool = false) {
         seq &+= 1
         let ts = clock.now()
         lastSent = ts
         framesSent += 1
-        onFrame(CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed,
+        onFrame(CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed, motionOnly: motionOnly,
                               cropped: area != fullDisplay, windows: windows, captured: captured))
     }
 
