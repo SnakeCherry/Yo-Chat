@@ -386,6 +386,9 @@ struct SettingsView: View {
             }
             if state.usesSpark {
                 Section(header: FormHeader("Hands-free")) {
+                    Toggle("Start Hands-free when YoChat opens", isOn: $state.handsFreeAtLaunch)
+                    Text("Listens locally for your wake phrase after launch. Turn it off for this session from the menu bar.")
+                        .font(T.callout).foregroundStyle(P.ink2)
                     Button("Open command vocabulary…") {
                         NSWorkspace.shared.open(AssistantPreferences.file.deletingLastPathComponent()
                             .appendingPathComponent("vocabulary", isDirectory: true))
