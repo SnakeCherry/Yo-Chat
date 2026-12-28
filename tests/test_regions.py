@@ -39,3 +39,68 @@ def test_anchor_clip_and_failure():
     assert Region(-1, 0, 40, 40).crop(f) is None
     assert Region(0, 0, 40, 40).crop(Frame(b"broken", 801, 601, 1)) is None
     assert Region(0, 0, 40, 40).crop(Frame(f.jpeg, 800, 600, 1)) is None
+
+
+@pytest.fixture
+def live():
+    from freefall.live.resolve import Resolver
+    from freefall.live.agent import LiveAgent
+
+    session = Mock()
+    session.ring.newest.return_value = screen()
+    session.emit = AsyncMock()
+    resolver = Resolver(AsyncMock(return_value=[CONTROL]), AsyncMock(), session.ring.newest)
+    resolver.grounder.locate.return_value = (10, 20)
+    return LiveAgent(session, Mock(), resolver, AsyncMock())
+
+
+def test_local_first(live):
+    hit = asyncio.run(live.tool_find("Library", "top right"))
+    assert hit["via"] == "region_ax"
+    live.resolver.ax_query.return_value = [dict(CONTROL, enabled=False)]
+    reply = asyncio.run(live.tool_check('Is "Library" enabled?', "top right"))
+    assert reply["answer"] == "no"
+    assert not asyncio.run(live.tool_find("Library", "top right"))["found"]
+    live.resolver.grounder.locate.assert_not_called()
+    live.decider.decide.assert_not_called()
+
+
+def test_region_projection_and_cache(live):
+    r = live.resolver
+    for _ in range(2):
+        hit = asyncio.run(r.find("badge in the bottom right corner"))
+        assert (hit.x, hit.y) == (410, 320)
+    r.grounder.locate.assert_awaited_once()
+    tile = r.grounder.locate.await_args.args[1]
+    assert (tile.width, tile.height) == (401, 301)
+    assert r.stats["region_cache"] == 1
+    live.s.ring.newest.return_value = screen("blue")
+    assert not hit.current(r.frame())
+    assert asyncio.run(r.find_region("badge", "bottom right")).via == "region_grounder"
+
+
+def test_no_silent_full_frame_retry(live):
+    r = live.resolver
+    assert asyncio.run(r.find_region("badge", "around Missing")) is None
+    r.grounder.locate.assert_not_called()
+    r.grounder.locate.return_value = (401, 0)
+    assert asyncio.run(r.find_region("badge", "bottom right")) is None
+    r.grounder.locate.assert_awaited_once()
+
+
+def test_discard_changed_screen(live):
+    async def move(target, tile):
+        live.s.ring.newest.return_value = screen("blue")
+        return (5, 5)
+
+    live.resolver.grounder.locate.side_effect = move
+    assert asyncio.run(live.resolver.find_region("badge", "right")) is None
+
+
+def test_scoped_and_global_checks(live):
+    live.decider.decide.return_value = [Mock(probability=0.9)]
+    assert asyncio.run(live.tool_check("Is it red?", "around Library"))["ok"]
+    tile, = live.decider.decide.await_args.kwargs["images"]
+    assert (tile.width, tile.height) == (156, 105)
+    asyncio.run(live.tool_check("Is it red?"))
+    assert live.decider.decide.await_args.kwargs["images"] == [live.s.ring.newest()]
