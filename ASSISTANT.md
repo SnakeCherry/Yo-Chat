@@ -198,3 +198,11 @@ The wake spotter listens to the microphone both as it is and turned up, so a qui
 An MP3 started with “play …” repeats until you say “stop the music”. Shuffle and other file types play once.
 
 “Close DaVinci Resolve” quits it (it has no window close button YoChat can press). Resolve still asks about unsaved work.
+
+### Targeted vision in Live
+
+The Live tools `find` and `check` accept an optional `region`. Use a screen half or corner such as `left` or `bottom right`, or `around Library` for a padded crop around a unique Accessibility label. The target description “badge in the top right corner” also selects a region. For example, find a badge around Library, then use the returned reference in the next action.
+
+An exact named target or explicit enabled state can resolve locally. Other scoped requests use a crop of the existing session JPEG. The grounder returns coordinates relative to that crop. YoChat checks the bounds and translates them before the normal action checks. A missing or ambiguous anchor fails without a full-screen retry. A repeat on the same frame can reuse the last successful location or verification answer.
+
+Check resolver counters for `region_ax`, `region_ax_check`, `region_cache`, `region_check_cache`, `region_images` and `pixels_avoided`. The last two describe prepared crops and their area savings. They do not measure provider costs. Global questions and the ongoing Live video stream keep their existing behaviour. Region selection is an inference optimisation and does not change screen-sharing permissions.
