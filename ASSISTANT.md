@@ -198,3 +198,11 @@ The wake spotter listens to the microphone both as it is and turned up, so a qui
 An MP3 started with “play …” repeats until you say “stop the music”. Shuffle and other file types play once.
 
 “Close DaVinci Resolve” quits it (it has no window close button YoChat can press). Resolve still asks about unsaved work.
+
+### Local icon and spatial targets
+
+The Live resolver accepts descriptions such as “the gear icon next to my profile picture”, “the plus icon to the right of Library” and “Settings below Account”. Anchors must have one matching Accessibility label. The resolver reads named controls first. For a missing gear, magnifying glass or plus, it can match a monochrome silhouette in the current session image. Detected boxes are cached for that image only. No separate screenshot, network request or model download is needed by the detector.
+
+Keep the target visible and still. The initial templates cover high-contrast glyphs 14–80 frame pixels across. Complex photos, low contrast, custom shapes and equally close candidates can produce a miss. These explicit lookups stop on uncertainty. Try a more specific named control. The Live conversation itself still uses its configured provider.
+
+For combined testing, put two settings icons near different named controls. Try “Find the gear next to Profile”, then move the window before using the returned reference. The old coordinates should be refused. Check the Live resolver counters for `ax_spatial` or `icon`.
