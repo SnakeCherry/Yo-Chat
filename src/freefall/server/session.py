@@ -23,7 +23,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import assistant, draw, instant
-from ..assistant import context as desktop, control, download, login, mpvcontrol, ocr, photobooth, place, quick, rebuild, shadow100, shazam, wake
+from ..assistant import context as desktop, control, download, login, mpvcontrol, ocr, photobooth, place, quick, rebuild, screen, shadow100, shazam, wake
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
@@ -1533,6 +1533,13 @@ class Session:
                     else:
                         await self.assistant_notice("Use a new nickname and a registered destination.")
                     return
+                if self.owner and not self.local and screen.parse(request := router.strip(text)):
+                    if ("ax.query" not in self.capabilities or self.guard_tripped()
+                            or (mode or self.mode) not in ("drive", "background")):
+                        await self.assistant_notice("Screen commands need Drive or Background with Accessibility.")
+                        return
+                    return self.start_instant(text, instant.Intent("screen", text=request), mode, decider,
+                                              user=user, route="Native")
                 frame = self.ring.newest()
                 if frame and self.target_app and not self.local:
                     table = self.elements.for_frame(frame.width, frame.height)
@@ -1892,7 +1899,9 @@ class Session:
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
                 await self.publish_tasks()
-                if intent.kind == "element":
+                if intent.kind == "screen":
+                    lines = []
+                elif intent.kind == "element":
                     if not b.elements or b.elements.latest is not table or table.frame_seq != frame.seq:
                         raise instant.InstantError("The button changed. Please try again.")
                     lines = [f"press #{intent.text}"]
@@ -1938,7 +1947,12 @@ class Session:
                     b.gate.window_action = action
                 if route and "assistant.windowActions" in self.capabilities and not self.target_app:
                     b.executor.system_volume = True
-                if intent.steps:
+                if intent.kind == "screen":
+                    try:
+                        lines = await screen.run(self, b, screen.parse(intent.text))
+                    except screen.Unverified as exc:
+                        raise instant.InstantError(str(exc)) from exc
+                elif intent.steps:
                     await b.raw(lines, stop_on_error=True)
                 else:
                     await b.raw(lines)
