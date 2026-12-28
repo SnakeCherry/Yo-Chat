@@ -45,3 +45,15 @@ def test_only_simple_press_sequences():
     assert compact.parse_steps("Click Next, then press Finish.") == ("Next", "Finish")
     for request in ("describe this chart", "click Next if ready", "click Next then type Hello", "click left icon"):
         assert not compact.parse_steps(request)
+
+
+@pytest.mark.parametrize("reply", ["press #42", "press #42\npress #42", "press #5", "NONE", "click 5 6", "x" * 80])
+def test_no_images_or_extra_commands(reply):
+    from freefall.providers.fake import FakeProvider
+
+    planner = FakeProvider(script=[reply], chunk=2)
+    choice = compact.choose("Next", controls(), FRAME)
+    result = asyncio.run(compact.propose(planner, choice))
+    assert result == ("press #42" if reply == "press #42" else None)
+    assert planner.calls[0]["images"] == 0
+    assert "secret" not in planner.calls[0]["messages"][1].content
