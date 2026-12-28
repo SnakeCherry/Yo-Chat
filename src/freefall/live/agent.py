@@ -30,7 +30,8 @@ from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
-from .resolve import Found, Resolver
+from .resolve import Found, Resolver, frame_key
+from .regions import named
 
 LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
@@ -42,8 +43,8 @@ Tools:
     type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
-- find(target): check whether an element exists and where; returns a ref like t1.
-- check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
+- find(target, region): use an optional region for localised targets, then use the returned ref. check whether an element exists and where; returns a ref like t1.
+- check(question, region): prefer a region when the answer is local. yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
 - say(text): show a short message on screen (for things the user must read).
 - draw(lines): draw on the user's screen to show where, never acting, one line per item:
     circle @"target" 30    step 1 @"target" "Type here"    label @"target" "This one"    arrow 40 40 @"target"
@@ -54,6 +55,8 @@ Tools:
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
 ACT_LINE_LIMIT = 12
+
+REGION = {"type": "string", "description": "Optional screen half or corner (left, bottom right, etc.) or around LABEL. Omit for global context."}
 
 TOOLS = [
     ToolSpec(
@@ -74,12 +77,12 @@ TOOLS = [
     ToolSpec(
         "find",
         "Locate a visible UI element by description. Returns a ref (t1, t2...) for act, or found=false.",
-        {"type": "object", "properties": {"target": {"type": "string"}}, "required": ["target"]},
+        {"type": "object", "properties": {"target": {"type": "string"}, "region": REGION}, "required": ["target"]},
     ),
     ToolSpec(
         "check",
         "Ask a fast verifier a yes/no question about the current screen, e.g. 'Does the result list show Jev?'.",
-        {"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]},
+        {"type": "object", "properties": {"question": {"type": "string"}, "region": REGION}, "required": ["question"]},
     ),
     ToolSpec(
         "say",
@@ -527,8 +530,11 @@ class LiveAgent:
         self.refs[key] = found
         return key
 
-    async def tool_find(self, target: str = "") -> dict:
-        f = await self.resolver.find(target, wait_s=0.6)
+    async def tool_find(self, target: str = "", region: str = "") -> dict:
+        if region:
+            f = await self.resolver.find_region(target, region)
+        else:
+            f = await self.resolver.find(target, wait_s=0.6)
         if f is None:
             return {"ok": True, "found": False, "target": target}
         await self.s.emit(
@@ -666,17 +672,35 @@ class LiveAgent:
         failed = any(o.startswith("busy") or "denied" in o or "error" in o or "not drawn" in o for o in out)
         return {"ok": not failed, "done": out}
 
-    async def tool_check(self, question: str = "") -> dict:
+    async def tool_check(self, question: str = "", region: str = "") -> dict:
         if self.last_act_t is not None:
             # look at a frame taken after the last action
             await self.s.ring.wait_for(lambda f: f.t > self.last_act_t + 0.15, timeout=1.2)
         frame = self.s.ring.newest()
         if frame is None:
             return {"ok": False, "error": "no screen frame"}
+        if region:
+            if self.last_act_t is not None and frame.t <= self.last_act_t:
+                return {"ok": False, "error": "waiting for a post-action frame"}
+            context = await self.resolver.region_context(region, frame)
+            if not context:
+                return {"ok": False, "error": "region unavailable"}
+            key, bounds, candidates = context
+            match = re.fullmatch(r'is "([^"]{1,100})" enabled[?]?', question.strip(), re.I)
+            if match:
+                hits = [el for el, _ in candidates if named(el, match[1])]
+                if len(hits) == 1 and type(hits[0].get("enabled")) is bool:
+                    self.resolver.count("region_ax_check")
+                    return {"ok": True, "answer": "yes" if hits[0]["enabled"] else "no", "via": "ax"}
+            frame = await self.resolver.region_image(bounds, frame, key)
+            if not frame:
+                return {"ok": False, "error": "region unavailable"}
         q = Question(name="check", kind="predicate", instructions=question or "Is the task done?")
         async with asyncio.timeout(8):
             answers = await self.decider.decide([q], images=[frame])
         self.metrics.decisions += 1
+        if region and frame_key(self.resolver.frame()) != key:
+            return {"ok": False, "error": "screen changed during verification"}
         p = answers[0].probability if answers else None
         if p is None:
             return {"ok": False, "error": "no answer"}
