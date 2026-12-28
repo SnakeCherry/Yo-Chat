@@ -243,3 +243,11 @@ The Live resolver accepts descriptions such as “the gear icon next to my profi
 Keep the target visible and still. The initial templates cover high-contrast glyphs 14–80 frame pixels across. Complex photos, low contrast, custom shapes and equally close candidates can produce a miss. These explicit lookups stop on uncertainty. Try a more specific named control. The Live conversation itself still uses its configured provider.
 
 For combined testing, put two settings icons near different named controls. Try “Find the gear next to Profile”, then move the window before using the returned reference. The old coordinates should be refused. Check the Live resolver counters for `ax_spatial` or `icon`.
+
+### Targeted vision in Live
+
+The Live tools `find` and `check` accept an optional `region`. Use a screen half or corner such as `left` or `bottom right`, or `around Library` for a padded crop around a unique Accessibility label. The target description “badge in the top right corner” also selects a region. For example, find a badge around Library, then use the returned reference in the next action.
+
+An exact named target or explicit enabled state can resolve locally. Other scoped requests use a crop of the existing session JPEG. The grounder returns coordinates relative to that crop. YoChat checks the bounds and translates them before the normal action checks. A missing or ambiguous anchor fails without a full-screen retry. A repeat on the same frame can reuse the last successful location or verification answer.
+
+Check resolver counters for `region_ax`, `region_ax_check`, `region_cache`, `region_check_cache`, `region_images` and `pixels_avoided`. The last two describe prepared crops and their area savings. They do not measure provider costs. Global questions and the ongoing Live video stream keep their existing behaviour. Region selection is an inference optimisation and does not change screen-sharing permissions.
