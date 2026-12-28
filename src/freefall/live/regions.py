@@ -76,3 +76,20 @@ def scope(name, frame, elements):
         return None
     return Region(w//2 if "right" in name else 0, h//2 if "bottom" in name else 0,
                   w//2 if "left" in name else w, h//2 if "top" in name else h)
+
+
+def candidates(elements, region, frame):
+    for el in elements:
+        rect = box(el, frame)
+        if rect is None or el.get("hidden") or el.get("secure") or el.get("subrole") == "AXSecureTextField":
+            continue
+        x, y = (rect.left + rect.right)//2, (rect.top + rect.bottom)//2
+        if region.left <= x < region.right and region.top <= y < region.bottom:
+            yield el, (x, y)
+
+
+def split_target(text):
+    match = re.fullmatch(r"(.+?) in the ((?:(?:top|bottom)[ -])?(?:left|right)|top|bottom)(?: corner| half)?", text, re.I)
+    if match:
+        return match[1], match[2].replace("-", " ")
+    return text, ""

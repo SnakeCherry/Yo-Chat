@@ -23,6 +23,7 @@ from ..commands import POINTER, Command, parse_line
 from ..elements import ElementStore, ElementTable
 from ..providers.base import Message
 from ..types import Frame
+from . import regions
 
 TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"}
 BUTTON_ROLES = {
@@ -280,6 +281,7 @@ class Resolver:
         self.grounder = grounder
         self.frame = frame
         self.chooser = chooser  # a Decider; None disables the choice tier
+        self.last_region_hit = None
         self.max_choices = max_choices
         self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
 
@@ -340,9 +342,70 @@ class Resolver:
         except TimeoutError:
             pass  # The table can be truncated or the client may not push one.
 
+    def count(self, name, amount=1):
+        self.stats[name] = self.stats.get(name, 0) + amount
+
+    async def region_context(self, name, frame):
+        key = frame_key(frame)
+        elements = await self.ax_query() if self.ax_query else []
+        if elements is None or frame_key(self.frame()) != key:
+            return None
+        region = regions.scope(name, frame, elements)
+        if region is None:
+            return None
+        return key, region, list(regions.candidates(elements, region, frame))
+
+    async def region_image(self, region, frame, key):
+        tile = await asyncio.to_thread(region.crop, frame)
+        if tile is None or frame_key(self.frame()) != key:
+            return None
+        self.count("region_images")
+        self.count("pixels_avoided", frame.width * frame.height - tile.width * tile.height)
+        return tile
+
+    async def find_region(self, target, name):
+        started = time.perf_counter()
+        frame = self.frame()
+        if not frame or not target.strip():
+            return None
+        context = await self.region_context(name, frame)
+        if not context:
+            return None
+        key, region, candidates = context
+        hits = [(el, pt) for el, pt in candidates if regions.named(el, target)]
+        if hits:
+            if len(hits) != 1 or hits[0][0].get("enabled") is False:
+                return None
+            point, via = hits[0][1], "region_ax"
+        else:
+            if not self.grounder:
+                return None
+            cache_key = (key, frame.seq, region, target)
+            if self.last_region_hit and self.last_region_hit[0] == cache_key:
+                point, via = self.last_region_hit[1], "region_cache"
+            else:
+                tile = await self.region_image(region, frame, key)
+                if not tile:
+                    return None
+                try:
+                    async with asyncio.timeout(15):
+                        local = await self.grounder.locate(target, tile)
+                    point = region.project(local) if local else None
+                except Exception:
+                    return None
+                if point is None or frame_key(self.frame()) != key:
+                    return None
+                self.last_region_hit = (cache_key, point)
+                via = "region_grounder"
+        self.count(via)
+        return Found(*point, target, via, (time.perf_counter()-started)*1000, ocr_frame=key)
+
     async def find(self, target: str, *, wait_s: float = 1.5) -> Found | None:
         """AX first (retrying briefly: the element may be about to appear),
         then the grounder."""
+        target, region = regions.split_target(target)
+        if region:
+            return await self.find_region(target, region)
         t0 = time.perf_counter()
         deadline = t0 + wait_s
         cands: list[dict] | None = None
