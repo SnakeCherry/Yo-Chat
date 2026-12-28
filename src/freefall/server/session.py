@@ -2091,7 +2091,13 @@ class Session:
             ax = self.ax_query if "ax.query" in self.capabilities else None
             decider = get_decider(cfg.decider, cfg)
             elements = self.elements if self.target_app and not self.local else None
-            resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
+            def visible_frame():
+                frame = self.ring.newest()
+                if self.stopping or self.guard_tripped() or self.frame_hold(frame):
+                    return None
+                return frame
+
+            resolver = Resolver(ax, grounder, visible_frame, chooser=decider, elements=elements)
             agent = LiveAgent(self, backend, resolver, decider, speak=speak)
             await agent.start()
         except Exception as exc:

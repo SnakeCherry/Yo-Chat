@@ -235,3 +235,11 @@ For an explicit request such as “Press Search then press Finish”, the planne
 A unique enabled match on a complete, current Accessibility table is required. The planner buffers the full reply and accepts only a single press of that ID. The ordinary safety gate and client checks run before execution. The next step uses the new screen after the app responds. If the action was acknowledged but no visible response followed, the planner reports an unverified result.
 
 This applies to planner turns. Native shortcuts can handle some requests earlier. Ambiguous, unsupported and visual tasks keep the normal screenshot path. Action safety and outcome verification can still use images independently. For testing, use a shared app with two screens and different button labels. Check the turn log for `compact=true` on each press and check that an ambiguous label uses the regular planner.
+
+### Local icon and spatial targets
+
+The Live resolver accepts descriptions such as “the gear icon next to my profile picture”, “the plus icon to the right of Library” and “Settings below Account”. Anchors must have one matching Accessibility label. The resolver reads named controls first. For a missing gear, magnifying glass or plus, it can match a monochrome silhouette in the current session image. Detected boxes are cached for that image only. No separate screenshot, network request or model download is needed by the detector.
+
+Keep the target visible and still. The initial templates cover high-contrast glyphs 14–80 frame pixels across. Complex photos, low contrast, custom shapes and equally close candidates can produce a miss. These explicit lookups stop on uncertainty. Try a more specific named control. The Live conversation itself still uses its configured provider.
+
+For combined testing, put two settings icons near different named controls. Try “Find the gear next to Profile”, then move the window before using the returned reference. The old coordinates should be refused. Check the Live resolver counters for `ax_spatial` or `icon`.
