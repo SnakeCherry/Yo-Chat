@@ -676,7 +676,7 @@ class LiveAgent:
         if self.last_act_t is not None:
             # look at a frame taken after the last action
             await self.s.ring.wait_for(lambda f: f.t > self.last_act_t + 0.15, timeout=1.2)
-        frame = self.s.ring.newest()
+        frame = self.resolver.frame() if region else self.s.ring.newest()
         if frame is None:
             return {"ok": False, "error": "no screen frame"}
         if region:
