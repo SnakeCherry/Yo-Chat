@@ -2,7 +2,8 @@
 
 Order, cheapest first:
 1. the accessibility tree from the client (zero model cost, a few ms);
-2. a grounding model on the newest frame (configurable: Gemini computer use,
+2. local Vision OCR on the session frame, then an optional text chooser;
+3. a grounding model on the newest frame (configurable: Gemini computer use,
    any vision model through a provider spec, or a local MLX/LM Studio server
    through `openai-compatible:` / `lmstudio:`).
 
@@ -19,7 +20,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
-from ..commands import POINTER, Command, parse_line
+from ..assistant import locate, ocr
+from ..commands import POINTER, Command, element_name, parse_line
 from ..elements import ElementStore, ElementTable
 from ..providers.base import Message
 from ..types import Frame
@@ -166,6 +168,7 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
 
 def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | None:
     """Best AX candidate for a description, with ordinals ("second result")."""
+    candidates = [c for c in candidates if locate.available(c)]
     toks = words(target)
     ordinal = next((ORDINALS[t] for t in toks if t in ORDINALS), None)
     roles: set[str] | None = None
@@ -173,6 +176,16 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
         if t in ROLE_WORDS:
             roles = (roles or set()) | ROLE_WORDS[t]
     content = [t for t in toks if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS]
+    if ordinal is None and not roles:
+        named = locate.named_matches(target, dict(enumerate(candidates)))
+        foreground = [match for match in named if candidates[match[0]].get("layer")]
+        named = foreground or named
+        if len(named) > 1:
+            return None
+        if len(named) == 1:
+            c = candidates[named[0][0]]
+            if c.get("w", 0) > 0 and c.get("h", 0) > 0:
+                return c, 1.0
     scored = [(score_candidate(content, roles, c), c) for c in candidates]
     scored = [(s, c) for s, c in scored if s > 0]
     if not scored:
@@ -263,7 +276,7 @@ AX_POLL_S = 0.25
 
 
 class Resolver:
-    """Tiers: AX fuzzy match (free, ms) -> a choice question over the numbered
+    """Tiers: AX -> local OCR -> a choice question over the numbered
     AX table (Decisions API, text only) -> pixel grounder on the frame."""
 
     def __init__(
@@ -283,7 +296,7 @@ class Resolver:
         self.chooser = chooser  # a Decider; None disables the choice tier
         self.icon_cache = spatial.IconCache()
         self.max_choices = max_choices
-        self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
+        self.stats = {"ax": 0, "ocr": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
 
     def _found(self, c: dict, via: str, t0: float, score: float) -> Found:
         return Found(
@@ -359,9 +372,33 @@ class Resolver:
         self.stats[via] = self.stats.get(via, 0) + 1
         return Found(*box.center, target, via, (time.perf_counter() - started) * 1000, ocr_frame=key)
 
+    async def _ocr(self, target: str, t0: float) -> Found | None:
+        request = f"click {target}"
+        if not ocr.safe_phrase(request):
+            return None
+        frame = self.frame()
+        if frame is None:
+            return None
+        try:
+            async with asyncio.timeout(3):
+                data = await asyncio.to_thread(ocr.read_frame, frame)
+            result = ocr.plan(data, request) if data else None
+        except Exception:
+            return None  # Vision is optional, including on non-Mac servers.
+        if not result or result[0] != "click" or ocr.RISKY.search(result[3]):
+            return None
+        _, x, y, _ = result
+        latest = self.frame()
+        key = frame_key(frame)
+        if frame_key(latest) != key:
+            return None
+        if not (0 <= x < frame.width and 0 <= y < frame.height):
+            return None
+        return Found(x, y, target, "ocr", (time.perf_counter() - t0) * 1000, 0.8, ocr_frame=key)
+
     async def find(self, target: str, *, wait_s: float = 1.5) -> Found | None:
         """AX first (retrying briefly: the element may be about to appear),
-        then the grounder."""
+        then local OCR, text choice and the grounder."""
         t0 = time.perf_counter()
         if request := spatial.parse(target):
             hit = await self._spatial(target, request, t0)
@@ -370,12 +407,15 @@ class Resolver:
             return hit
         deadline = t0 + wait_s
         cands: list[dict] | None = None
+        blocked = []
         while self.ax_query is not None:
             # A table can arrive while the client is answering ax.query.
             previous = self.elements.latest if self.elements is not None else None
             cands = await self.ax_query()
             if cands is None:  # client cannot answer AX queries
                 break
+            blocked = [c for c in cands if not locate.available(c)]
+            cands = [c for c in cands if locate.available(c)]
             m = match_ax(target, cands)
             if m:
                 c, s = m
@@ -385,6 +425,14 @@ class Resolver:
             if remaining <= 0:
                 break
             await self._wait_for_retry(target, previous, min(AX_POLL_S, remaining))
+        phrase = ocr.safe_phrase(f"click {target}")
+        if phrase and any(locate.words(element_name(c)) == locate.words(phrase) for c in blocked):
+            self.stats["miss"] += 1
+            return None
+        hit = await self._ocr(target, t0)
+        if hit:
+            self.stats["ocr"] += 1
+            return hit
         if cands and self.chooser is not None:
             c = await self._choose(target, cands)
             if c is not None:
