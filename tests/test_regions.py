@@ -135,3 +135,12 @@ def test_stale_verification_fails(live):
 
     live.decider.decide.side_effect = change
     assert not asyncio.run(live.tool_check("Is it white?", "top"))["ok"]
+
+
+def test_live_ordinal_never_guesses_or_calls_grounder(live):
+    resolver = live.resolver
+    resolver.ax_query.return_value = [CONTROL, dict(CONTROL, x=20)]
+    hit = asyncio.run(resolver.find("the second button"))
+    assert hit and (hit.x, hit.y) == (750, 20)
+    assert asyncio.run(resolver.find("third button")) is None
+    resolver.grounder.locate.assert_not_awaited()

@@ -462,6 +462,22 @@ class Resolver:
         """AX first (retrying briefly: the element may be about to appear),
         then local OCR, text choice and the grounder."""
         target, region = regions.split_target(target)
+        label = regions.normal(target).removeprefix("the ")
+        if regions.ORDINAL.fullmatch(label) or (region and label == "button"):
+            started = time.perf_counter()
+            frame = self.frame()
+            if not frame or not self.ax_query:
+                return None
+            elements = await self.ax_query()
+            key = frame_key(frame)
+            current = self.frame()
+            if not elements or (current is not frame and frame_key(current) != key):
+                return None
+            point = regions.select(label, region, elements, frame)
+            if not point:
+                return None
+            self.count("ax_ordered")
+            return Found(*point, target, "ax_ordered", (time.perf_counter()-started)*1000, ocr_frame=key)
         if region:
             return await self.find_region(target, region)
         t0 = time.perf_counter()

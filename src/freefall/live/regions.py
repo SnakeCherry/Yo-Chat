@@ -97,3 +97,39 @@ def split_target(text):
     if match:
         return match[1], match[2].replace("-", " ")
     return text, ""
+
+
+ORDINAL = re.compile(r"(first|second|third|fourth|fifth) (button|link|search result)")
+
+
+def select(label, area, elements, frame):
+    """Count visible controls in reading order, retaining disabled positions."""
+    region = scope(area, frame, elements) if area else Region(0, 0, frame.width, frame.height)
+    if not region:
+        return None
+    ordinal = ORDINAL.fullmatch(label)
+    matches = []
+    for el, center in candidates(elements, region, frame):
+        if ordinal:
+            role = "AXButton" if ordinal[2] == "button" else "AXLink"
+            if el.get("role") != role:
+                continue
+            if ordinal[2] == "search result" and not any(
+                re.search(r"\bsearch result\b", normal(el.get(key) or "")) for key in ("title", "label")
+            ):
+                continue
+        elif label == "button" and area:
+            if el.get("role") != "AXButton":
+                continue
+        elif not named(el, label):
+            continue
+        matches.append((center, el))
+    if ordinal:
+        index = ("first", "second", "third", "fourth", "fifth").index(ordinal[1])
+        matches.sort(key=lambda pair: pair[0][::-1])
+        if len({xy for xy, _ in matches}) != len(matches):
+            return None
+        matches = matches[index:index + 1]
+    if len(matches) == 1 and matches[0][1].get("enabled") is not False:
+        return matches[0][0]
+    return None
