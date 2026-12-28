@@ -69,3 +69,57 @@ def nearest(boxes, anchor, relation):
     if not ranked or (len(ranked) > 1 and ranked[1][0] - ranked[0][0] <= max(4, ranked[0][0] * 0.2)):
         return None
     return ranked[0][1]
+
+
+def bounds(el, frame):
+    coords = [el.get(k) for k in ("x", "y", "w", "h")]
+    if not all(type(v) is int for v in coords):
+        return None
+    x, y, w, h = coords
+    if min(x, y) < 0 or min(w, h) <= 0 or x + w > frame.width or y + h > frame.height:
+        return None
+    return Box(x, y, w, h)
+
+
+def matches(el, name):
+    return any(canonical(label(v)) == name for key in ("title", "label", "help", "placeholder")
+               if isinstance(v := el.get(key), str) and v.strip())
+
+
+def blocked(el):
+    return el.get("enabled") is False or el.get("secure") or el.get("subrole") == "AXSecureTextField"
+
+
+def contains(box, point):
+    x, y = point
+    return box.x <= x < box.x + box.w and box.y <= y < box.y + box.h
+
+
+async def locate(request, elements, frame):
+    if not request.target or (request.relation and not request.anchor):
+        return None
+    visible = [(el, box) for el in elements if not el.get("hidden") and (box := bounds(el, frame))]
+    anchor = None
+    if request.relation:
+        anchors = {box for el, box in visible if not blocked(el) and matches(el, request.anchor)}
+        if len(anchors) != 1:
+            return None
+        anchor = anchors.pop()
+
+    named = [(el, box) for el, box in visible if matches(el, request.target)]
+    via = "ax_spatial"
+    if named:
+        boxes = {box for el, box in named if not blocked(el) and el.get("role") not in
+                 ("AXTextArea", "AXSearchField", "AXTextField", "AXComboBox")}
+    elif request.target in ("gear", "search", "plus"):
+        via = "icon"
+        boxes = set(await asyncio.to_thread(detect, frame, request.target))
+    else:
+        return None
+    if anchor:
+        hit = nearest(boxes, anchor, request.relation)
+    else:
+        hit = boxes.pop() if len(boxes) == 1 else None
+    if not hit or any(blocked(el) and contains(box, hit.center) for el, box in visible):
+        return None
+    return hit, via
