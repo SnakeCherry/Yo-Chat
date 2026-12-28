@@ -23,6 +23,7 @@ from ..commands import POINTER, Command, parse_line
 from ..elements import ElementStore, ElementTable
 from ..providers.base import Message
 from ..types import Frame
+from . import spatial
 
 TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"}
 BUTTON_ROLES = {
@@ -340,10 +341,32 @@ class Resolver:
         except TimeoutError:
             pass  # The table can be truncated or the client may not push one.
 
+    async def _spatial(self, target, request, started):
+        # Resolve the whole description before fuzzy AX matching can select
+        # the anchor itself. An ambiguous match must not become a guess.
+        frame = self.frame()
+        if frame is None:
+            return None
+        key = frame_key(frame)
+        elements = await self.ax_query() if self.ax_query else []
+        if elements is None or frame_key(self.frame()) != key:
+            return None
+        result = await spatial.locate(request, elements, frame)
+        if result is None or frame_key(self.frame()) != key:
+            return None
+        box, via = result
+        self.stats[via] = self.stats.get(via, 0) + 1
+        return Found(*box.center, target, via, (time.perf_counter() - started) * 1000, ocr_frame=key)
+
     async def find(self, target: str, *, wait_s: float = 1.5) -> Found | None:
         """AX first (retrying briefly: the element may be about to appear),
         then the grounder."""
         t0 = time.perf_counter()
+        if request := spatial.parse(target):
+            hit = await self._spatial(target, request, t0)
+            if hit is None:
+                self.stats["miss"] += 1
+            return hit
         deadline = t0 + wait_s
         cands: list[dict] | None = None
         while self.ax_query is not None:
