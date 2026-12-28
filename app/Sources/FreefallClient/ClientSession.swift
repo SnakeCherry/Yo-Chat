@@ -125,7 +125,9 @@ public final class ClientSession {
     public let overlay: OverlayController?
     public private(set) var sessionID: String?
     public private(set) var busy = false
-    public private(set) var stopped = false
+    public private(set) var stopped = false {
+        didSet { if stopped { resetScreenMap() } }
+    }
     private var planning = false
     private var takeoverPending = false
     var acceptsTakeover: Bool {
@@ -415,6 +417,7 @@ public final class ClientSession {
     }
 
     func startCapture() {
+        resetScreenMap()
         let c = newCapturer()
         c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
         c.onHold = { [weak self] why, since in
@@ -423,7 +426,7 @@ public final class ClientSession {
         c.onError = { [weak self] e in
             DispatchQueue.main.async {
                 self?.events.log(e)
-                if e.contains("target app exited") { self?.capturing = false }
+                if e.contains("target app exited") { self?.capturing = false; self?.resetScreenMap() }
                 if e == ScreenCapturer.needsAccessibility {
                     self?.overlay?.model.showError("Allow Accessibility to share the screen")
                     self?.events.error(ErrorEvent(code: "accessibility", message: e))
@@ -671,36 +674,63 @@ public final class ClientSession {
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
         latest = f.mapping
         events.frame(f)
-        refreshElements(seq: f.seq, mapping: f.mapping)
+        refreshElements(seq: f.seq, mapping: f.mapping, heartbeat: f.changedRect == [])
     }
 
     // MARK: element tables (ax.elements)
 
     var tables = ElementTableStore<AXNode>()
-    var lastTable: (id: String, entries: [ElementEntry<AXNode>], size: [Int])?
+    var lastTable: (id: String, entries: [ElementEntry<AXNode>], size: [Int], truncated: Bool)?
     var readingElements = false
     var pendingElements: (seq: UInt32, mapping: Mapping)?
+    var screenMap = ScreenMap()
+    var mapObserver: ScreenMapObserver?
+    var mapGeneration = 0
+    var attemptedObserver = false
     public private(set) var elementReads: [Double] = []  // ms per table read, for logs and benches
 
-    /// After each frame, read the target app's element table for it and send
-    /// it when it changed (else a short `unchanged` note, so the brain knows
-    /// the table it has still holds for this frame). Only with a target app:
-    /// the table holds that app's elements and nothing else (in Private mode,
-    /// of the process instance the capture is bound to). One read at a time;
-    /// the newest frame waiting goes next.
-    func refreshElements(seq: UInt32, mapping: Mapping) {
-        guard config.targetApp != nil, !stopped else { return }
+    func resetScreenMap() {
+        mapGeneration &+= 1
+        screenMap.invalidate()
+        mapObserver = nil
+        attemptedObserver = false
+        pendingElements = nil
+        lastTable = nil
+        tables.removeAll()
+    }
+
+    /// At most one walk in flight. An intervening changed frame must
+    /// invalidate the map even if a heartbeat supersedes it in the queue.
+    func refreshElements(seq: UInt32, mapping: Mapping, heartbeat: Bool = false) {
+        guard config.targetApp != nil, !stopped, framesHeld == nil, connection.isOpen else { return }
         let bound = capturer?.bound
         if config.isPrivate && bound == nil { return }
+        if let bound, ProcessIdentity.of(bound.pid) != bound {
+            resetScreenMap()
+            return
+        }
+        if !heartbeat { screenMap.invalidate() }
         if readingElements {
             pendingElements = (seq, mapping)
             return
         }
+        let started = ProcessInfo.processInfo.systemUptime
+        if let last = lastTable, screenMap.canReuse(mapping, heartbeat: heartbeat,
+                                                    observing: mapObserver != nil, now: started) {
+            send(EventType.axElements, AXElements(table: last.id, frameSeq: seq, frame: last.size,
+                                                  elements: nil, unchanged: true))
+            return
+        }
+        let generation = mapGeneration
+        let revision = screenMap.revision
+        let observe = attemptedObserver ? nil : bound
+        attemptedObserver = true
         readingElements = true
         let target = config.targetApp
         axWork.async { [weak self] in
             let t0 = Date()
             let app = AXSearch.app(target: target, bound: bound)
+            let observer = observe.flatMap(ScreenMapObserver.init)
             let (entries, truncated) = ElementReader.table(of: app, mapping: mapping)
             let ms = Date().timeIntervalSince(t0) * 1000
             DispatchQueue.main.async {
@@ -708,7 +738,16 @@ public final class ClientSession {
                 self.readingElements = false
                 self.elementReads.append(ms)
                 if self.elementReads.count > 200 { self.elementReads.removeFirst(100) }
-                self.publishTable(seq: seq, mapping: mapping, entries: entries, truncated: truncated)
+                if self.mapGeneration == generation, !self.stopped, self.framesHeld == nil,
+                   self.connection.isOpen, self.capturer?.bound == bound,
+                   bound.map({ ProcessIdentity.of($0.pid) == $0 }) ?? true {
+                    if let observer {
+                        self.mapObserver = observer
+                        observer.start { [weak self] in self?.screenMap.invalidate() }
+                    }
+                    self.screenMap.record(mapping, started: started, revision: revision)
+                    self.publishTable(seq: seq, mapping: mapping, entries: entries, truncated: truncated)
+                }
                 if let next = self.pendingElements {
                     self.pendingElements = nil
                     self.refreshElements(seq: next.seq, mapping: next.mapping)
@@ -720,12 +759,13 @@ public final class ClientSession {
     func publishTable(seq: UInt32, mapping: Mapping, entries: [ElementEntry<AXNode>], truncated: Bool) {
         guard connection.isOpen else { return }
         let size = [mapping.shotW, mapping.shotH]
-        if let last = lastTable, last.size == size, ElementOrdering.sameTable(last.entries, entries) {
+        if let last = lastTable, last.size == size, last.truncated == truncated,
+           ScreenMap.sameControls(last.entries, entries) {
             send(EventType.axElements, AXElements(table: last.id, frameSeq: seq, frame: size, elements: nil, unchanged: true))
             return
         }
         let id = tables.add(entries)
-        lastTable = (id, entries, size)
+        lastTable = (id, entries, size, truncated)
         send(EventType.axElements, AXElements(table: id, frameSeq: seq, frame: size, elements: entries.map(\.info),
                                               truncated: truncated ? true : nil))
     }
@@ -771,6 +811,7 @@ public final class ClientSession {
     var lastFrameSeq: UInt32 = 0
 
     func heldFrames(_ why: SecureFieldMask.Hold?, since: Double) {
+        if why != nil { resetScreenMap() }
         framesHeld = why.map { ($0, since) }
         if let why {
             events.log("frames held for \(Int(clock.now() - since)) s: \(why.rawValue)")
