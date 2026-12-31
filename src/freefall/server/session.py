@@ -889,6 +889,10 @@ class Session:
                     await self.handsfree.disable()
                     if d.get("switchingToTalk") != "yes":
                         await self.choices.stop()
+            case "assistant.dictation.paused":
+                token = d.get("id")
+                if self.owner and isinstance(token, str) and token.startswith("dictation-"):
+                    self.resolve(token, True)
             case "assistant.promptShown":
                 key = d.get("id")
                 if key and key == self.pending_prompt() and self.voice_enabled():
@@ -2094,101 +2098,39 @@ class Session:
             return False
         return self.owner or getattr(self.cfg, "drive_allowed", False) is True
 
-    async def dictate_openwhispr(self, path, recording, ready):
-        """OpenWhispr owns insertion. Local Whisper only detects the end of dictation."""
-        recorder = openwhispr.Recorder()
-        notice = "OpenWhispr stopped listening."
-        try:
-            await recorder.start(path, ready)
-            await self.assistant_notice("OpenWhispr is listening. Say “stop transcribing” to finish.")
-            recognizer = make_stt(self.cfg.stt, self.cfg)
-            while ready():
-                try:
-                    pcm = await asyncio.wait_for(recording.get(), 1)
-                except TimeoutError:
-                    item = await openwhispr.wait_item(recorder.pid)
-                    if item[1] == openwhispr.START:
-                        recorder.pid = None
-                        break
-                    continue
-                if pcm is None:
-                    notice = "The voice queue filled up. Check OpenWhispr."
-                    break
-                if not heard_speech(pcm, 24000):
-                    continue
-                async with asyncio.timeout(30):
-                    text = clean_transcript(await recognizer.transcribe(pcm, 24000))
-                if re.search(r"(?<!\w)(?:stop transcribing|stop dictation|cancel dictation)[.!?,]*$", text, re.I):
-                    break
-        except openwhispr.Unavailable as exc:
-            notice = str(exc)
-        except Exception:
-            notice = "I couldn't control OpenWhispr. Check its menu bar icon."
-        finally:
-            try:
-                await recorder.stop()
-            except Exception:
-                notice = "OpenWhispr may still be recording. Check its menu bar icon."
-            await self.assistant_notice(notice)
-            await self.emit("live.activity", who="agent", active=False)
-
-    async def dictate_continuously(self, agent, recording):
-        """Pauses segment local Whisper audio without returning the mic to conversation."""
+    async def dictate_openwhispr(self, agent):
+        """Release the Mac microphone and watch only OpenWhispr's tray state."""
         front = self.state.get("frontmost_bundle")
+        token = "dictation-" + uuid.uuid4().hex
 
         def ready():
             return (self.live is agent and not agent.closed and self.mode == "drive"
                     and download.allowed(self) and not self.turn_busy() and not self.pending_prompt()
-                    and self.state.get("frontmost_bundle") == front
-                    and split_spec(self.cfg.stt)[0] == "whisper-local")
-
-        if path := openwhispr.application():
-            await self.dictate_openwhispr(path, recording, ready)
-            return
+                    and self.state.get("frontmost_bundle") == front)
 
         try:
-            await self.assistant_notice("Dictating with Whisper. Say “stop transcribing” to finish.")
-            recognizer = make_stt(self.cfg.stt, self.cfg)
-            inserted = False
-            while True:
-                pcm = await recording.get()
-                if pcm is None:
-                    await self.assistant_notice("Whisper fell behind. Dictation stopped. Some words were missed.")
-                    return
-                if not ready():
-                    await self.assistant_notice("Dictation stopped because the active app or session changed.")
-                    return
-                if not heard_speech(pcm, 24000):
-                    continue
-                async with asyncio.timeout(30):
-                    text = clean_transcript(await recognizer.transcribe(pcm, 24000))
-                if not ready():
-                    await self.assistant_notice("Dictation stopped because the active app or session changed.")
-                    return
-                if text.casefold().strip(" .!?") == "cancel dictation":
-                    await self.assistant_notice("Dictation cancelled.")
-                    return
-                stop = re.search(r"(?<!\w)stop transcribing[.!?,]*$", text, re.I)
-                if stop:
-                    text = text[:stop.start()].rstrip(" ,")
-                if text:
-                    job = await self.insert_answer(text, local_only=True, separate=inserted)
-                    result = await job if job else None
-                    if not result or not result[-1].endswith(" (ok)"):
-                        return
-                    inserted = True
-                if stop:
-                    await self.assistant_notice("Dictation stopped.")
-                    return
-                if text:
-                    await self.assistant_notice("Still dictating. Say “stop transcribing” to finish.")
-        except TimeoutError:
-            await self.assistant_notice("Dictation timed out. Please try again.")
+            if not await self.request(token, "assistant.dictation", 4, id=token, action="pause"):
+                raise openwhispr.Unavailable("Yo Chat couldn't release the microphone. Reopen Yo Chat.")
+            path = openwhispr.application()
+            if not path:
+                raise openwhispr.Unavailable("OpenWhispr isn't installed.")
+            recorder = openwhispr.Recorder()
+            await recorder.start(path, ready)
+            await self.assistant_notice("Yo Chat paused. Use your OpenWhispr shortcut to finish.")
+            while self.live is agent and not agent.closed:
+                await asyncio.sleep(0.35)
+                item = await asyncio.to_thread(openwhispr.menu_item, recorder.pid)
+                if item and item[1] == openwhispr.START:
+                    break
+                if not item and not await asyncio.to_thread(openwhispr.running, recorder.pid):
+                    break
+        except openwhispr.Unavailable as exc:
+            await self.assistant_notice(str(exc))
         except Exception:
-            await self.assistant_notice("I couldn't complete dictation. Check the text field.")
+            await self.assistant_notice("I couldn't check OpenWhispr. Check its menu bar icon.")
         finally:
-            if self.live is agent and not agent.closed and not self.stopping:
-                await self.emit("live.activity", who="agent", active=False)
+            if self.live is agent and not agent.closed:
+                await self.emit("assistant.dictation", id=token, action="resume")
 
     async def local_voice_command(self, agent, transcript, pcm):
         """Only an owner microphone command may enter the normal user action path."""
@@ -2252,8 +2194,6 @@ class Session:
         if assistant.TRANSCRIBE.fullmatch(router.strip(text)):
             if self.mode != "drive" or not download.allowed(self) or self.turn_busy():
                 return "Dictation needs an idle Drive session and a focused text field."
-            if split_spec(self.cfg.stt)[0] != "whisper-local":
-                return "Choose local Whisper for dictation."
             agent.backend.start_dictation(self, agent)
             return {}
         if assistant.TRANSCRIBE.fullmatch(router.strip(transcript)):
@@ -2481,15 +2421,13 @@ class Session:
             finally:
                 await self.label("Listening")
 
-    async def insert_answer(self, text, *, local_only=False, separate=False):
+    async def insert_answer(self, text):
         """Type an answer Freefall gave into the focused field: one `type`
         line through the same path as MCP act (safety gate, current mode,
         client acknowledgement). Runs as the session job so Stop cancels it."""
         if not isinstance(text, str):
             raise ValueError("invalid answer")
         text = insert_text(text)
-        if separate and text:
-            text = " " + text
         if not text or len(text) > MAX_TYPE_CHARS:
             raise ValueError("invalid answer")
         self.idle()
@@ -2508,8 +2446,7 @@ class Session:
             result = []
             try:
                 await self.fresh()
-                brain = self.brain(decider="local", model=NoModel()) if local_only else self.brain()
-                result = await brain.raw(["type " + quote(text)])
+                result = await self.brain().raw(["type " + quote(text)])
                 return result
             except AgentActing as exc:
                 # Say why first; the insert error below still closes the app's note.

@@ -6,7 +6,6 @@ import json
 from websockets.asyncio.client import connect
 
 from ..assistant import TRANSCRIBE
-from ..audio.vad import EnergyVAD
 from .base import LiveEvent
 from .openai import OpenAIRealtimeBackend
 
@@ -62,7 +61,7 @@ class LocalVoice(OpenAIRealtimeBackend):
         self.name = self.vendor
         self._mic = bytearray()
         self._in_speech = False
-        self._dictation = None
+        self._mute_input = False
         self._dictating = False
         self._dictation_task = None
         self._utterance = b""
@@ -92,25 +91,22 @@ class LocalVoice(OpenAIRealtimeBackend):
                     raise ValueError("Local voice server rejected audio setup")
 
     def prepare_dictation(self):
-        # Hold the next utterance even while Whisper verifies the command.
+        # Drop audio during command verification and while the Mac releases its mic.
         self._mic.clear()
         self._utterance = b""
-        self._dictation = (EnergyVAD(rate=24000, hangover_ms=1400, max_utterance_s=30,
-                                     noise_escape_ms=0), asyncio.Queue(maxsize=8))
+        self._mute_input = True
 
     def start_dictation(self, session, agent):
-        if self._dictation is None:
-            self.prepare_dictation()
-        _, recording = self._dictation
+        self.prepare_dictation()
         self._dictating = True
-        task = asyncio.create_task(session.dictate_continuously(agent, recording))
+        task = asyncio.create_task(session.dictate_openwhispr(agent))
         self._dictation_task = task
         agent.tasks.add(task)
 
         def finished(done):
             agent.tasks.discard(done)
             self._dictation_task = None
-            self._dictation = None
+            self._mute_input = False
             self._dictating = False
 
         task.add_done_callback(finished)
@@ -124,13 +120,7 @@ class LocalVoice(OpenAIRealtimeBackend):
         await super().close()
 
     async def send_audio(self, pcm, rate):
-        if self._dictation is not None:
-            vad, recording = self._dictation
-            if rate == 24000 and not recording.full():
-                for event in vad.feed(pcm, emit_speech=False):
-                    if event.kind == "end":
-                        # Reserve the final slot for an explicit backlog error.
-                        recording.put_nowait(event.pcm if recording.qsize() < recording.maxsize - 1 else None)
+        if self._mute_input:
             return
         # Keep only microphone data, never audio supplied by the model.
         if rate == self.audio_rate:
@@ -199,7 +189,7 @@ class LocalVoice(OpenAIRealtimeBackend):
             status = "I couldn't process that command. Check Yo Chat."
         finally:
             if not self._dictating:
-                self._dictation = None
+                self._mute_input = False
         if agent.closed or session.live is not agent:
             return
         if status is None:

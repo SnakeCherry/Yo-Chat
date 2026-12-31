@@ -342,66 +342,6 @@ def test_local_live_confirmation_uses_prompt_audio(router, monkeypatch, spoken, 
     asyncio.run(asyncio.wait_for(run(), 6))
 
 
-@pytest.mark.parametrize("result", ["Close Firefox.", "Cancel dictation.", "changed", "Last words, stop transcribing."])
-def test_live_whisper_dictation(router, monkeypatch, result):
-    from types import SimpleNamespace
-    from freefall.live.local_voice import LocalVoice
-    from freefall.server import session
-
-    monkeypatch.setattr(assistant, "current", lambda *_: router)
-    monkeypatch.setattr(session.openwhispr, "application", lambda: None)
-    recognizer = SimpleNamespace(transcribe=AsyncMock(side_effect=["Transcribe this.", result, "Next sentence.", "Stop transcribing."]))
-    monkeypatch.setattr(session, "make_stt", lambda *_: recognizer)
-
-    async def run():
-        async with client("drive", stt="whisper-local") as (ws, s):
-            backend = LocalVoice()
-            backend._send = AsyncMock()
-            agent = SimpleNamespace(backend=backend, closed=False, tasks=set())
-            s.live = agent
-            s.state["frontmost_bundle"] = "com.apple.Notes"
-            try:
-                speech = b"\x40\x01" * 960
-                backend._utterance = speech * 12
-                await backend.reply(s, agent, "Transcribe this.")
-                task, = agent.tasks
-                await asyncio.sleep(0)
-                if result == "changed":
-                    s.state["frontmost_bundle"] = FIREFOX
-                for chunk in [speech] * 12 + [bytes(1920)] * 38:
-                    await backend.send_audio(chunk, 24000)
-                if result.startswith("Last words"):
-                    prompt = await until(ws, "confirm.request")
-                    await send(ws, "confirm.reply", confirm_id=prompt["confirm_id"], approved=True)
-                    cmd = (await until(ws, "computer.commands"))["cmds"][0]
-                    assert cmd["line"] == 'type "Last words"'
-                    await ack(ws, cmd)
-                if result == "Close Firefox.":
-                    prompt = await until(ws, "confirm.request")
-                    assert prompt["summary"].startswith('type "Close Firefox."')
-                    await send(ws, "confirm.reply", confirm_id=prompt["confirm_id"], approved=True)
-                    cmd = (await until(ws, "computer.commands"))["cmds"][0]
-                    assert cmd["line"] == 'type "Close Firefox."'
-                    # Keep speaking while the first insertion is still awaiting acknowledgement.
-                    for chunk in [bytes(1920)] * 1500 + ([speech] * 12 + [bytes(1920)] * 38) * 2:
-                        await backend.send_audio(chunk, 24000)
-                    await ack(ws, cmd)
-                    prompt = await until(ws, "confirm.request")
-                    await send(ws, "confirm.reply", confirm_id=prompt["confirm_id"], approved=True)
-                    cmd = (await until(ws, "computer.commands"))["cmds"][0]
-                    assert cmd["line"] == 'type " Next sentence."'
-                    await ack(ws, cmd)
-                await task
-                assert recognizer.transcribe.await_count == {"changed": 1, "Close Firefox.": 4}.get(result, 2)
-                backend._send.assert_not_awaited()
-                await backend.send_audio(speech, 24000)
-                backend._send.assert_awaited_once()
-            finally:
-                s.live = None
-
-    asyncio.run(asyncio.wait_for(run(), 6))
-
-
 @pytest.mark.parametrize("heard", [
     "Can you search up lamps?", "Can you search up, lamps?", "Can you search lamps?",
     "Could you please search up lamps for me?", "Search, up lamps on Google.",

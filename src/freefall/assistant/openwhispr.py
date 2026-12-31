@@ -21,6 +21,13 @@ def application():
     return url.path() if url else None
 
 
+def running(pid):
+    from AppKit import NSRunningApplication
+
+    return any(app.processIdentifier() == pid
+               for app in NSRunningApplication.runningApplicationsWithBundleIdentifier_(BUNDLE))
+
+
 def menu_item(pid=None):
     """Resolve again each time: Electron replaces the menu on recording state changes."""
     import ApplicationServices as ax
@@ -80,19 +87,10 @@ class Recorder:
                 raise Unavailable("I couldn't launch OpenWhispr.")
         pid, state, item = await wait_item(seconds=10)
         if state == STOP:
-            raise Unavailable("OpenWhispr is already listening. Use its menu to stop it.")
+            self.pid = pid
+            return
         if not ready():
             raise Unavailable("The active app changed. Please start dictation again.")
         press(item)
         self.pid = pid
         await wait_item(pid, STOP)
-
-    async def stop(self):
-        if self.pid is None:
-            return
-        pid = self.pid
-        _, state, item = await wait_item(pid)
-        if state == STOP:
-            press(item)
-            await wait_item(pid, START)
-        self.pid = None
