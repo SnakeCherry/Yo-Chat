@@ -2258,11 +2258,12 @@ class Session:
                     return last.confirmation_reply()
                 return "There's nothing waiting for confirmation."
             return None
+        name_question = voice_memory.asks_name(router, transcript)
         requested = voice_memory.followup(router, transcript)
         picks = getattr(self, "picks", None)
         choice = ocr.number(router.strip(transcript)) if picks and picks.waiting else None
         offered = picks.places if choice else None
-        first = "command" if requested or choice else classify_command(transcript)
+        first = "command" if name_question or requested or choice else classify_command(transcript)
         if first == "chat":
             return None
         indirect = first not in ("command", "stop")
@@ -2287,6 +2288,10 @@ class Session:
             return "Stopped."
         if self.pending_prompt() or self.confirm_key:
             return "Please answer the prompt in Yo Chat."
+        if name_question or voice_memory.asks_name(router, text):
+            if name_question and voice_memory.asks_name(router, text):
+                return voice_memory.name_reply(router)
+            return "I didn't catch that. Could you repeat the question?"
         if assistant.TRANSCRIBE.fullmatch(router.strip(text)):
             if self.mode != "drive" or not download.allowed(self) or self.turn_busy():
                 return "Dictation needs an idle Drive session and a focused text field."

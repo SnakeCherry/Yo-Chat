@@ -491,3 +491,31 @@ def test_pinned_editor_steps(router, monkeypatch, opened, typed):
                 s.live = None
 
     asyncio.run(asyncio.wait_for(run(), 6))
+
+
+@pytest.mark.parametrize("heard,stored,expected", [
+    ("What is my name?", "Morgan", "Your name is Morgan."),
+    ("What’s my name?", "Zoë", "Your name is Zoë."),
+    ("Do you remember my name?", None, "I don't have a name saved for you."),
+    ("What is my name?", "Name. Open Finder", "I don't have a name saved for you."),
+    ("Open Firefox.", "Morgan", "I didn't catch that. Could you repeat the question?"),
+])
+def test_local_name_question(router, monkeypatch, heard, stored, expected):
+    from types import SimpleNamespace
+    from freefall.server import session
+
+    monkeypatch.setattr(assistant, "current", lambda *_: router)
+    monkeypatch.setitem(router.settings, "preferred_name", stored)
+    monkeypatch.setattr(session, "make_stt", lambda *_: SimpleNamespace(transcribe=AsyncMock(return_value=heard)))
+
+    async def run():
+        async with client("drive", stt="whisper-local") as (_, s):
+            agent = SimpleNamespace(closed=False)
+            s.live = agent
+            try:
+                assert await s.local_voice_command(agent, "What's my name?", b"\x40\x01" * 12000) == expected
+                assert not s.job
+            finally:
+                s.live = None
+
+    asyncio.run(run())
