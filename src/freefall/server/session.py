@@ -2125,7 +2125,10 @@ class Session:
                 return "There's nothing waiting for confirmation."
             return None
         requested = voice_memory.followup(router, transcript)
-        first = "command" if requested else classify_command(transcript)
+        picks = getattr(self, "picks", None)
+        choice = ocr.number(router.strip(transcript)) if picks and picks.waiting else None
+        offered = picks.places if choice else None
+        first = "command" if requested or choice else classify_command(transcript)
         if first == "chat":
             return None
         indirect = first not in ("command", "stop")
@@ -2149,7 +2152,11 @@ class Session:
         if self.pending_prompt() or self.confirm_key:
             return "Please answer the prompt in Yo Chat."
         followup = voice_memory.followup(router, text) if text else None
-        if requested or followup:
+        if choice:
+            if (picks.places is not offered or not picks.waiting or not download.allowed(self)
+                    or ocr.number(router.strip(text)) != choice):
+                return "I couldn't verify that choice. Please repeat the click."
+        elif requested or followup:
             if not requested or not followup or requested.operation != followup.operation:
                 return "Which window do you mean, and what should I do with it?"
             window = getattr(agent, "voice_window", None)

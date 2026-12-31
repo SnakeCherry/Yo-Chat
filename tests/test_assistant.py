@@ -1849,3 +1849,28 @@ def test_web_voice_dispatch(router, monkeypatch, phrase, url):
             assert "can't verify that it loaded" in feedback.facts("drive")
 
     asyncio.run(asyncio.wait_for(run(), 5))
+
+
+def test_voice_badge_choice_requires_verified_number(router, monkeypatch):
+    from freefall.server import session
+
+    monkeypatch.setattr(assistant, "current", lambda *_: router)
+    recog = SimpleNamespace(transcribe=AsyncMock(return_value="One."))
+    monkeypatch.setattr(session, "make_stt", lambda *_: recog)
+    agent = SimpleNamespace(closed=False)
+    s = SimpleNamespace(
+        owner=True, live=agent, guard_tripped=lambda: False, platform="macos",
+        cfg=SimpleNamespace(stt="whisper-local"), stopping=False, confirm_key=None,
+        pending_prompt=lambda: None, turn_busy=lambda: False, start=AsyncMock(), emit=AsyncMock(),
+        mode="drive", consent=True, local=False, private_capture=False, frames_held=False, target_app=None,
+        picks=SimpleNamespace(waiting=True, places=[{}, {}]),
+    )
+
+    def speak():
+        return asyncio.run(session.Session.local_voice_command(s, agent, "two", b"\x40\x01" * 12000))
+
+    assert "verify" in speak()
+    s.start.assert_not_awaited()
+    recog.transcribe.return_value = "Two."
+    speak()
+    s.start.assert_awaited_once_with("Two.", user=True)
