@@ -77,3 +77,9 @@ Yo Chat is a fork of [Freefall](https://github.com/walidboulanouar/freefall) by 
 Yo Chat keeps the server warm until you quit the app. Turning off the toggle during startup cancels listening and allows model downloads to finish. For startup problems check `local/logs/voice-startup.log`. You can also run `./scripts/local-voice` manually. Yo Chat reuses a running server and leaves it running when you quit.
 
 This mode plays the server's voice even when ordinary spoken replies are disabled. For commands such as “Open Blackboard”, the bundled assistant checks the original microphone audio with local speech recognition and submits the command through the usual action and confirmation checks. Choose Drive to act or Dry Run to preview. Answer confirmation prompts in the app. The speech server receives no screen frames or Mac control tools. Use the default local models and only run a trusted server on that port.
+
+### Follow up on a window
+
+In Voice-to-voice, try “Open Safari”, then “Actually, close it”. Confirm the close in Yo Chat. You can also say “Minimize it”, “Bring it back”, or “Move that window to the left”.
+
+Yo Chat remembers one verified Mac window for up to 90 seconds after a successful window action. It checks the window again before acting. A different foreground window never becomes the target of “it”. If the reference expires, name the app again. Closing the window, clearing recent context, or ending the conversation clears the reference. This memory stays in RAM and does not identify individual browser tabs or web pages.

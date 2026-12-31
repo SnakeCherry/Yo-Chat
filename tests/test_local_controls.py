@@ -154,3 +154,77 @@ def test_wire(router, monkeypatch, text, op):
             assert await s.job
 
     asyncio.run(asyncio.wait_for(run(), 3))
+
+
+@pytest.mark.parametrize("phrase,op", [
+    ("Actually, close it.", "close"),
+    ("Could you hide that app please?", "hide"),
+    ("Bring it back", "restore"),
+    ("Now move that window to the left.", "left"),
+    ("Minimize that", "minimise"),
+    ("Don't close it", None),
+    ("Type actually close it", None),
+    ("Close it and open Safari", None),
+    ("Close Firefox", None),
+])
+def test_window_followup(router, phrase, op):
+    from freefall.assistant.voice_memory import followup
+
+    intent = followup(router, phrase)
+    assert (intent.operation if intent else None) == op
+
+
+def test_voice_remembers_verified_window_and_keeps_confirmation(router, monkeypatch):
+    from types import SimpleNamespace
+    from freefall.server import session
+
+    monkeypatch.setattr(assistant, "current", lambda *args: router)
+    monkeypatch.setattr(controls, "catalog", lambda: APPS)
+    stt = SimpleNamespace(transcribe=AsyncMock())
+    monkeypatch.setattr(session, "make_stt", lambda *_: stt)
+    ref = "voice-window-11111111-1111-1111-1111-111111111111"
+
+    async def run():
+        async with client("drive", stt="whisper-local") as (ws, s):
+            s.capabilities.update(["assistant.localControls", "assistant.browser", "assistant.edit", "assistant.windowActions"])
+            agent = SimpleNamespace(closed=False, voice_window=None)
+            s.live = agent
+
+            async def say(text, heard=None):
+                stt.transcribe.return_value = heard or text
+                return await s.local_voice_command(agent, text, b"\x40\x01" * 12000)
+
+            try:
+                assert "Which" in await say("Actually, close it.")
+                opening = asyncio.create_task(say("Open Safari."))
+                cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                assert cmd["local_control"]["op"] == "activate"
+                await send(ws, "computer.command.results", results=[dict(
+                    cmd_id=cmd["cmd_id"], at=1, ok=True, observed={"verified": "true", "window_ref": ref}
+                )])
+                await opening
+                assert agent.voice_window.reference == ref
+                from dataclasses import replace
+
+                remembered = agent.voice_window
+                agent.voice_window = replace(remembered, expires=0)
+                assert "Which" in await say("Actually close it.")
+                assert agent.voice_window is None
+                agent.voice_window = remembered
+                s.state["frontmost_bundle"] = FIREFOX
+                assert "Which" in await say("Close it", "Hide it")
+                closing = asyncio.create_task(say("Actually, close it."))
+                prompt = await until(ws, "confirm.request")
+                assert prompt["window_action"] == "app:" + ref
+                await send(ws, "confirm.reply", confirm_id=prompt["confirm_id"], approved=True)
+                cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                assert cmd["local_control"]["target"] == ref
+                assert cmd["local_control"]["op"] == "close"
+                await ack(ws, cmd)
+                await closing
+                assert agent.voice_window is None
+                assert "Which" in await say("Close it")
+            finally:
+                s.live = None
+
+    asyncio.run(asyncio.wait_for(run(), 8))
