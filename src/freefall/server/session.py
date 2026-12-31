@@ -2094,6 +2094,38 @@ class Session:
             return False
         return self.owner or getattr(self.cfg, "drive_allowed", False) is True
 
+    async def dictate_once(self, agent, recording):
+        """One local Whisper utterance, inserted as data even if it sounds like a command."""
+        front = self.state.get("frontmost_bundle")
+
+        def ready():
+            return (self.live is agent and not agent.closed and self.mode == "drive"
+                    and download.allowed(self) and not self.turn_busy() and not self.pending_prompt()
+                    and self.state.get("frontmost_bundle") == front
+                    and split_spec(self.cfg.stt)[0] == "whisper-local")
+
+        try:
+            await self.assistant_notice("Dictating with Whisper. Speak now, then pause to insert.")
+            pcm = await asyncio.wait_for(recording, 45)
+            if not ready() or not heard_speech(pcm, 24000):
+                await self.assistant_notice("Dictation cancelled. Nothing was typed.")
+                return
+            async with asyncio.timeout(30):
+                text = clean_transcript(await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000))
+            if not text or not ready() or text.casefold().strip(" .!?") == "cancel dictation":
+                await self.assistant_notice("Dictation cancelled. Nothing was typed.")
+                return
+            job = await self.insert_answer(text, local_only=True)
+            if job:
+                await job
+        except TimeoutError:
+            await self.assistant_notice("Dictation timed out. Please try again.")
+        except Exception:
+            await self.assistant_notice("I couldn't complete dictation. Check the text field.")
+        finally:
+            if self.live is agent and not agent.closed and not self.stopping:
+                await self.emit("live.activity", who="agent", active=False)
+
     async def local_voice_command(self, agent, transcript, pcm):
         """Only an owner microphone command may enter the normal user action path."""
         if not self.owner or self.live is not agent or self.guard_tripped():
@@ -2153,6 +2185,15 @@ class Session:
             return "Stopped."
         if self.pending_prompt() or self.confirm_key:
             return "Please answer the prompt in Yo Chat."
+        if assistant.TRANSCRIBE.fullmatch(router.strip(text)):
+            if self.mode != "drive" or not download.allowed(self) or self.turn_busy():
+                return "Dictation needs an idle Drive session and a focused text field."
+            if split_spec(self.cfg.stt)[0] != "whisper-local":
+                return "Choose local Whisper for dictation."
+            agent.backend.start_dictation(self, agent)
+            return {}
+        if assistant.TRANSCRIBE.fullmatch(router.strip(transcript)):
+            return "I couldn't verify the dictation request."
         followup = voice_memory.followup(router, text) if text else None
         if choice:
             if (picks.places is not offered or not picks.waiting or not download.allowed(self)
@@ -2376,7 +2417,7 @@ class Session:
             finally:
                 await self.label("Listening")
 
-    async def insert_answer(self, text):
+    async def insert_answer(self, text, *, local_only=False):
         """Type an answer Freefall gave into the focused field: one `type`
         line through the same path as MCP act (safety gate, current mode,
         client acknowledgement). Runs as the session job so Stop cancels it."""
@@ -2401,7 +2442,8 @@ class Session:
             result = []
             try:
                 await self.fresh()
-                result = await self.brain().raw(["type " + quote(text)])
+                brain = self.brain(decider="local", model=NoModel()) if local_only else self.brain()
+                result = await brain.raw(["type " + quote(text)])
                 return result
             except AgentActing as exc:
                 # Say why first; the insert error below still closes the app's note.
