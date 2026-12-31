@@ -23,8 +23,8 @@ from io import BytesIO
 from PIL import Image
 
 from .. import assistant, draw, instant
-from ..assistant import openwhispr, voice_memory, voice_result
-from ..assistant import context as desktop, control, download, login, mpvcontrol, ocr, photobooth, place, quick, rebuild, shadow100, shazam, wake
+from ..assistant import metrics, openwhispr, voice_memory, voice_result
+from ..assistant import context as desktop, control, download, login, mpvcontrol, ocr, photobooth, place, quick, rebuild, screen, shadow100, shazam, wake
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
@@ -757,7 +757,9 @@ class Session:
             failure = "Speech recognized. Task did not start."
             if router:
                 voice_status = "handled"
-                router.record("Voice", transcription_ms=round((time.monotonic() - started) * 1000, 2))
+                transcript = time.monotonic()
+                router.record("Voice", transcription_ms=round((transcript - started) * 1000, 2),
+                              mode="handsfree" if handsfree is not None else "ptt")
             if answer:
                 await self.answer_prompt(prompt, answer)
                 return
@@ -797,7 +799,13 @@ class Session:
             if not self.guard_tripped():
                 previous = self.job
                 self.request_pointer = None if handsfree is not None else self.request_pointer
-                await self.start(text, user=True)  # spoken by the user
+                timing = (metrics.VoiceTiming(router, started, transcript, "handsfree" if handsfree is not None else "ptt")
+                          if router and router.settings.get("timings") else None)
+                token = metrics.voice.set(timing)
+                try:
+                    await self.start(text, user=True)  # task inherits this utterance's timing
+                finally:
+                    metrics.voice.reset(token)
                 if handsfree is not None and self.job and self.job is not previous:
                     self.job.add_done_callback(self.handsfree.completed)
         except MissingSTTKey as exc:
@@ -917,6 +925,8 @@ class Session:
                         f.meta.update(
                             {k: d[k] for k in ("display", "scale", "changed_rect", "region", "windows") if k in d}
                         )
+                        if d.get("motion_only") is True:
+                            f.meta["motion_only"] = True
                         # When the pixels were captured (client clock). Only a
                         # real time at or before the frame's own `ts` counts:
                         # _settle trusts it to place the frame after an input.
@@ -1551,6 +1561,13 @@ class Session:
                     else:
                         await self.assistant_notice("Use a new nickname and a registered destination.")
                     return
+                if self.owner and not self.local and screen.parse(text):
+                    if ("ax.query" not in self.capabilities or self.guard_tripped()
+                            or (mode or self.mode) not in ("drive", "background")):
+                        await self.assistant_notice("Screen commands need Drive or Background with Accessibility.")
+                        return
+                    return self.start_instant(text, instant.Intent("screen", text=text), mode, decider,
+                                              user=user, route="Native")
                 frame = self.ring.newest()
                 if frame and self.target_app and not self.local:
                     table = self.elements.for_frame(frame.width, frame.height)
@@ -1919,7 +1936,9 @@ class Session:
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
                 await self.publish_tasks()
-                if intent.kind == "element":
+                if intent.kind == "screen":
+                    lines = []
+                elif intent.kind == "element":
                     if not b.elements or b.elements.latest is not table or table.frame_seq != frame.seq:
                         raise instant.InstantError("The button changed. Please try again.")
                     lines = [f"press #{intent.text}"]
@@ -1965,7 +1984,12 @@ class Session:
                     b.gate.window_action = action
                 if route and "assistant.windowActions" in self.capabilities and not self.target_app:
                     b.executor.system_volume = True
-                if intent.steps:
+                if intent.kind == "screen":
+                    try:
+                        lines = await screen.run(self, b, screen.parse(intent.text))
+                    except screen.Unverified as exc:
+                        raise instant.InstantError(str(exc)) from exc
+                elif intent.steps:
                     await b.raw(lines, stop_on_error=True)
                 else:
                     await b.raw(lines)
@@ -2051,7 +2075,16 @@ class Session:
                     if isinstance(ref, str) and re.fullmatch(r"voice-window-[a-fA-F0-9-]{36}", ref):
                         name = feedback.window_name or (intent.text if intent.kind == "open" else "window")
                         self.live.voice_window = voice_memory.Window(ref, name, time.monotonic() + 90)
-                if status == "done" and intent.kind == "sequence" and intent.text == assistant.DICTATION_HINT:
+                if status == "done" and intent.kind == "screen":
+                    last = screen.parse(intent.text)[-1]
+                    if isinstance(last, screen.Condition):
+                        message = "I verified the requested screen condition."
+                    elif last.highlight:
+                        message = "I found the control and requested a highlight."
+                    else:
+                        message = "The Mac acknowledged the click."
+                    await self.assistant_notice(message)
+                elif status == "done" and intent.kind == "sequence" and intent.text == assistant.DICTATION_HINT:
                     await self.assistant_notice(assistant.DICTATION_HINT)
                 elif status == "done" and self.mode in ("drive", "background") and intent.web_request:
                     if b and getattr(b.executor, "acknowledged_open", None) == intent.text:
@@ -2180,8 +2213,10 @@ class Session:
             return "I couldn't verify the command. Please use the talk keys."
         # A loopback Realtime peer can supply arbitrary transcripts. Use only
         # the app's own local recognizer to determine what to execute.
+        started = time.monotonic()
         stt = make_stt(self.cfg.stt, self.cfg)
         text = clean_transcript(await stt.transcribe(pcm, 24000))
+        recognized = time.monotonic()
         if self.live is not agent or agent.closed or self.guard_tripped() or self.stopping:
             return None
         action = classify_command(text) if text else "ignore"
@@ -2233,6 +2268,9 @@ class Session:
         agent.last_confirmation = None
         previous_window = getattr(agent, "voice_window", None)
         agent.voice_window = None
+        timing = metrics.VoiceTiming(router, started, recognized, "local-voice")
+        router.record("Voice", mode=timing.mode, transcription_ms=(recognized - started) * 1000)
+        timing_token = metrics.voice.set(timing)
         token = voice_result.current.set(feedback)
         try:
             previous = getattr(self, "job", None)
@@ -2264,6 +2302,7 @@ class Session:
             return feedback.facts(self.mode)
         finally:
             voice_result.current.reset(token)
+            metrics.voice.reset(timing_token)
 
     async def live_start(self, provider=None, speak=False, voice=None):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
@@ -2307,7 +2346,13 @@ class Session:
             ax = self.ax_query if "ax.query" in self.capabilities else None
             decider = None if local_voice else get_decider(cfg.decider, cfg)
             elements = self.elements if self.target_app and not self.local else None
-            resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
+            def visible_frame():
+                frame = self.ring.newest()
+                if self.stopping or self.guard_tripped() or self.frame_hold(frame):
+                    return None
+                return frame
+
+            resolver = Resolver(ax, grounder, visible_frame, chooser=decider, elements=elements)
             agent = LiveAgent(self, backend, resolver, decider, speak=speak)
             await agent.start()
         except Exception as exc:
@@ -2344,8 +2389,17 @@ class Session:
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when
         one is set; the frontmost app only without a target), in frame px."""
+        reply = await self.ax_snapshot()
+        return reply["elements"] if reply else None
+
+    async def ax_snapshot(self):
+        """One scoped reply, including window and traversal evidence for waits."""
         key = "ax_" + uuid.uuid4().hex
+        timing = metrics.voice.get()
+        started = time.monotonic()
         reply = await self.request(key, "ax.query", 2.0, query_id=key)
+        if timing:
+            timing.router.record("Voice", ax_ms=(time.monotonic()-started)*1000)
         if not reply:
             return None
         wins = reply.get("windows")
@@ -2353,7 +2407,8 @@ class Session:
         self.ax_frame = reply.get("frame")
         if self.frame_guard is not None:
             self.frame_guard.learn(self.ax_frame, self.ax_windows)
-        return [e for e in reply.get("elements", []) if isinstance(e, dict)]
+        elements = [e for e in reply.get("elements", []) if isinstance(e, dict)]
+        return dict(reply, elements=elements, windows=self.ax_windows)
 
     async def refresh_guard(self):
         """Fetch window rects for the client's newest frame size; the guard

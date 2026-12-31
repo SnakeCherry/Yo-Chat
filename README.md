@@ -27,7 +27,7 @@ The installer sets up Python, downloads and verifies the models, builds whisper.
 2. Choose **Dry Run** to preview commands or **Drive** to let Yo Chat act on your Mac.
 3. Hold **Control-Space**, say **“Open Safari”**, then release. If macOS reserves that shortcut for switching input sources, try **Control-Shift-Space**.
 
-For voice activation, turn on **Hands-free** in the menu bar (or press Crtl + Option + H) and say **“Yo Chat, open the browser.”** Change the wake phrase and follow-up window in **Settings → Voice**.
+With microphone permission, Hands-free starts once at launch when local speech is ready. Disable **Settings → Voice → Start Hands-free when YoChat opens** to opt out. To activate it manually, turn on **Hands-free** in the menu bar (or press Ctrl + Option + H) and say **“Yo Chat, open the browser.”** Change the wake phrase and follow-up window in **Settings → Voice**.
 
 ## Voice commands
 
@@ -83,6 +83,10 @@ With **Settings → Voice → Listen for confirmation replies** on, wait for **S
 Yo Chat keeps the server warm until you quit the app. Turning off the toggle during startup cancels listening and allows model downloads to finish. For startup problems check `local/logs/voice-startup.log`. You can also run `./scripts/local-voice` manually. Yo Chat reuses a running server and leaves it running when you quit.
 
 This mode plays the server's voice even when ordinary spoken replies are disabled. For commands such as “Open Blackboard”, the bundled assistant checks the original microphone audio with local speech recognition and submits the command through the usual action and confirmation checks. Choose Drive to act or Dry Run to preview. The speech server receives no screen frames or Mac control tools. Use the default local models and only run a trusted server on that port.
+
+### Screen commands
+
+In Drive with Accessibility enabled, try “Find the gear icon”, “Click the second search result”, or “Wait until Settings is enabled then click Settings”. Yo Chat checks the current screen locally and stops when it cannot identify a unique target. A click acknowledgement confirms that the Mac accepted the input. To verify a result, add a condition such as “then wait until Preferences appears”.
 
 ### Follow up on a window
 

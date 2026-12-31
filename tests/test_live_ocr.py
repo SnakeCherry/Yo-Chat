@@ -112,3 +112,40 @@ def test_duplicate_names_require_disambiguation(setup):
     assert find(resolver).via.startswith("grounder:")
     resolver.ax_query.return_value[1]["layer"] = "menu"
     assert find(resolver).x == 85
+
+
+@pytest.mark.parametrize("change", ["jpeg", "display", "hold_generation", "expiry", "width"])
+def test_cache_requires_same_capture_and_fresh_text(setup, change):
+    resolver, reader, frame = setup
+
+    async def run():
+        async def lookup():
+            return await resolver.find("Watch later", wait_s=0)
+
+        assert (await lookup()).via == "ocr"
+        frame.seq += 1
+        assert (await lookup()).via == "ocr"
+        assert reader.call_count == 1 and resolver.stats["ocr_cache"] == 1
+        if change == "jpeg":
+            frame.jpeg = b"different"
+        elif change == "width":
+            frame.width += 1
+        elif change == "expiry":
+            key, _, data = resolver._ocr_entry
+            resolver._ocr_entry = key, 0, data
+        else:
+            frame.meta[change] = 2
+        assert (await lookup()).via == "ocr"
+        assert reader.call_count == 2
+        resolver.frame = lambda: None
+        assert await lookup() is None
+        assert resolver._ocr_entry is None
+
+    asyncio.run(run())
+
+
+def test_same_image_after_capture_restart_invalidates_reference(setup):
+    resolver, _, frame = setup
+    hit = find(resolver)
+    frame.meta["hold_generation"] = 1
+    assert not hit.current(frame)

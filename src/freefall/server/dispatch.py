@@ -8,6 +8,7 @@ from io import BytesIO
 
 from PIL import Image
 from .. import draw
+from ..assistant import metrics, voice_result
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
@@ -384,8 +385,17 @@ class WireSink(Executor):
             if s.play_file(Path(cmd.args["text"]), getattr(self, "playlist", None)):
                 return ExecResult(cmd, posted_t=s.clock.now())
         s.sent_cmd_id = s.cmd_id
+        timing = metrics.voice.get()
+        sent = timing.first_send() if timing and cmd.verb != "release" else None
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
+        if sent is not None:
+            timing.finish(sent, bool(reply and reply.get("ok") is True))
         if not reply or reply.get("ok") is not True:
+            # A stale target can trigger a five-second frame refresh. Report the
+            # refusal immediately so voice feedback doesn't time out first.
+            feedback = voice_result.current.get()
+            if feedback and feedback.kind == "screen":
+                feedback.failure("instant")
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
         if getattr(self, "local_control", None):
             observed = reply.get("observed") or {}
