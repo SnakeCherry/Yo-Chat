@@ -299,9 +299,11 @@ class LiveAgent:
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
-            asyncio.create_task(self._frames()),
             asyncio.create_task(self._audio()),
         ]
+
+        if self.backend.max_fps > 0:
+            self.loops.append(asyncio.create_task(self._frames()))
 
     async def close(self) -> None:
         self.closed = True
@@ -416,6 +418,8 @@ class LiveAgent:
     async def _on_event(self, ev: LiveEvent) -> None:
         s = self.s
         if ev.kind == "tool_call":
+            if self.backend.name == "local-voice":
+                return
             if ev.call_id and (ev.call_id in self._tool_tasks or ev.call_id in self._answered):
                 # The same call again (a reconnect that resends it): never a
                 # second click. A running call answers when it finishes.
