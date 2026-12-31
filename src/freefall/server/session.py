@@ -1824,8 +1824,6 @@ class Session:
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
             if result.status in ("done", "asked"):
-                if (feedback := voice_result.current.get()) and b.said:
-                    feedback.record(b.said[-1])
                 self.tasks.note(result.summary or result.status, t.id)
                 if getattr(b, "recording", None) is not None:
                     candidate = b.recording.candidate(result.status)
@@ -1984,6 +1982,7 @@ class Session:
                     b.gate.window_action = action
                 if route and "assistant.windowActions" in self.capabilities and not self.target_app:
                     b.executor.system_volume = True
+                    b.executor.voice_intent = intent
                 if intent.kind == "screen":
                     try:
                         lines = await screen.run(self, b, screen.parse(intent.text))
@@ -2086,7 +2085,13 @@ class Session:
                         message = "I found the control and requested a highlight."
                     else:
                         message = "The Mac acknowledged the click."
+                    if feedback:
+                        feedback.report = message
                     await self.assistant_notice(message)
+                elif feedback and status == "done" and self.mode in ("drive", "background"):
+                    if b and not intent.steps and len(b.timings) == 1:
+                        feedback.report = getattr(b.executor, "control_report", "")
+                    await self.assistant_notice(feedback.facts(self.mode) if not feedback.error else "Result unconfirmed.")
                 elif status == "done" and intent.kind == "sequence" and intent.text == assistant.DICTATION_HINT:
                     await self.assistant_notice(assistant.DICTATION_HINT)
                 elif status == "done" and self.mode in ("drive", "background") and intent.web_request:

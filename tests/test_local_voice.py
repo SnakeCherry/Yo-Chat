@@ -61,12 +61,13 @@ def test_action_reply_distinguishes_success_preview_failure_and_silence():
 
     outcome = VoiceResult()
     outcome.kind, outcome.target = "open", "Notes"
-    assert not outcome.facts("drive")
+    assert "couldn't verify" in outcome.facts("drive")
     preview = action_prompt("Open Notes", outcome.facts("dry-run"))
     assert "would open Notes" in preview
     outcome.record("Opened Notes")
     prompt = action_prompt("Open Notes", outcome.facts("drive"))
-    assert "Opened Notes" in prompt and "Repeat exactly" not in prompt
+    assert "Opened Notes" not in prompt and "Repeat exactly" in prompt
+    assert "Opened Notes" not in action_prompt("Open Notes", {"result": "Opened Notes"})
     outcome.failure("timeout")
     failure = action_prompt("Open Notes", outcome.facts("drive"))
     assert "too long" in failure and "Opened Notes" not in failure
@@ -77,20 +78,24 @@ def test_confirmation_audio_must_match_the_actual_result(monkeypatch):
     from freefall.live.local_voice import LocalVoice
     from freefall.live.openai import OpenAIRealtimeBackend
 
-    async def check(words):
+    async def check(words, extra=b"", end="turn_complete"):
         async def events(self):
             yield LiveEvent("transcript_out", text=words)
             yield LiveEvent("audio_out", audio=b"audio")
-            yield LiveEvent("turn_complete")
+            yield LiveEvent("audio_out", audio=extra)
+            yield LiveEvent(end)
 
         monkeypatch.setattr(OpenAIRealtimeBackend, "events", events)
         backend = LocalVoice()
         backend._required_line = "That didn't run."
         result = [event async for event in backend.events()]
-        assert result[0].text == "That didn't run."
+        if end == "turn_complete":
+            assert result[0].text == "That didn't run."
         return [event.audio for event in result if event.kind == "audio_out"]
 
     assert asyncio.run(check("I closed Firefox.")) == []
+    assert asyncio.run(check("That didn't run.", b"x" * (48000 * 12))) == []
+    assert asyncio.run(check("That didn't run.", end="interrupted")) == []
     assert asyncio.run(check("That didn't run.")) == [b"audio"]
 
 
@@ -117,3 +122,40 @@ def test_unverified_action_and_unknown_target_get_exact_replies():
     assert "couldn't confirm" in outcome.facts("drive")
     outcome.record("Unknown destination. Try its full name.")
     assert "couldn't identify" in outcome.facts("drive")
+
+
+def test_action_evidence_is_bound_to_operation_and_mode():
+    from freefall.assistant.voice_result import control_report
+    from freefall.instant import Intent
+
+    for kind, op, via, expected in [
+        ("open", "activate", "app-open", "active"),
+        ("named_window", "close", "ax-window", "closed"),
+        ("youtube", "play", "youtube-progress", "advancing"),
+        ("player", "seek", "youtube-seek", "position"),
+        ("player", "pause", "youtube-player", "paused"),
+        ("browser_find", "find", "ax-find", "find bar"),
+        ("press", "volume", "core-audio", "35 percent"),
+    ]:
+        intent = Intent(kind, operation=op, keys=("volumeup",))
+        observed = {"verified": "true", "via": via, "volume_percent": "35"}
+        assert expected in control_report(intent, observed, "drive")
+        assert not control_report(intent, observed, "dry-run")
+        assert not control_report(intent, dict(observed, via="other"), "drive")
+        assert not control_report(intent, dict(observed, verified="false"), "drive")
+        assert not control_report(Intent("sequence"), observed, "drive")
+
+
+def test_captions_never_prove_completion_or_override_failures():
+    from freefall.assistant.voice_result import VoiceResult
+
+    for kind in ("screen", "type", "press", "sequence", "browser", "edit", "song", "unknown"):
+        feedback = VoiceResult()
+        feedback.kind = kind
+        feedback.record("Done")
+        assert not feedback.changed.is_set()
+        assert "couldn't verify" in feedback.facts("drive")
+        feedback.report = "Verified."
+        assert feedback.facts("guide")["outcome"] == "guidance only"
+        feedback.failure("denied")
+        assert feedback.facts("drive")["outcome"] == "failed"

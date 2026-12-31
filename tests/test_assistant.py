@@ -1796,7 +1796,7 @@ def test_voice_conversation_and_scoped_feedback(router, monkeypatch):
         assert await speak("Explain gravity.") is None
         assert await speak("Thanks!") is None
         recog.transcribe.assert_not_awaited()
-        assert await speak(phrase) == {"result": "Opened Safari"}
+        assert await speak(phrase) == "I couldn't verify the result."
         assert voice_result.current.get() is None
         router.classify = AsyncMock(side_effect=[instant.Intent("open", text="Safari"), None])
         assert await speak(phrase) is None

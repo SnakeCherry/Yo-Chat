@@ -397,9 +397,16 @@ class WireSink(Executor):
             if feedback and feedback.kind == "screen":
                 feedback.failure("instant")
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
-        if getattr(self, "local_control", None):
-            observed = reply.get("observed") or {}
-            self.verified_control = observed.get("verified") == "true"
+        observed = reply.get("observed") or {}
+        self.control_report = ""
+        if control or item.get("window_action") in ("volumeup", "volumedown"):
+            intent = control or getattr(self, "voice_intent", None)
+            if intent:
+                self.control_report = voice_result.control_report(intent, observed, s.mode)
+        elif cmd.verb == "type" and not item.get("browser_bundle") and observed.get("text_matched") == "true":
+            self.control_report = "I verified the text in the focused field."
+        if control:
+            self.verified_control = bool(self.control_report)
             self.window_ref = observed.get("window_ref") if self.verified_control else None
         if cmd.verb in MUTATING:
             acked = s.clock.now()
