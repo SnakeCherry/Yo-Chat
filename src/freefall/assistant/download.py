@@ -10,7 +10,7 @@ import tempfile
 from urllib.parse import parse_qs, urlsplit
 import uuid
 
-from . import ROOT
+from . import ROOT, voice_result
 
 VIDEO = re.compile(r"[A-Za-z0-9_-]{11}")
 REQUEST = re.compile(
@@ -128,6 +128,14 @@ def allowed(s):
             and not s.stopping and not s.guard_tripped() and not s.frames_held)
 
 
+def verified_file(before, destination):
+    try:
+        after = destination.lstat()
+    except OSError:
+        return False
+    return os.path.samestat(before, after) and after.st_size == before.st_size and after.st_size > 0
+
+
 async def run(s, router, address, fmt="mp3"):
     if fmt not in ("mp3", "mp4"):
         raise ValueError("Unsupported media format")
@@ -204,7 +212,14 @@ async def run(s, router, address, fmt="mp3"):
             if not allowed(s):
                 return
             media = outputs[0]
-            os.link(media, folder / media.name)
+            before = media.stat()
+            destination = folder / media.name
+            os.link(media, destination)
+        if not verified_file(before, destination):
+            return await notice("I couldn't verify the saved file.")
+        if feedback := voice_result.current.get():
+            feedback.report = f"I verified the saved {label} file."
+            feedback.changed.set()
         done = f"Saved {label} to {key.title()} · " + re.sub(r" \[[^\]]+\]$", "", media.stem)[:60]
         await notice(done)
         await announce(done)

@@ -267,6 +267,7 @@ public final class ClientSession {
         if config.ownerToken != nil && overlay != nil { c.append("assistant.voiceAnswers") }
         c.append("assistant.closeClaude")
         c.append("assistant.localControls")
+        c.append("assistant.pinnedInsertion")
         c.append("assistant.windowActions")
         c.append("assistant.youtube")
         c.append("assistant.browser")
@@ -634,14 +635,24 @@ public final class ClientSession {
         let bound = config.isPrivate ? capturer?.bound : nil
         guard !config.isPrivate || bound != nil else { return }
         let mapping = latest
+        let voiceLinks = live?.provider == "local-voice" && config.mode == .drive && config.ownerToken != nil
+            && !config.isPrivate && target == nil
         let t0 = Date()
         axWork.async { [weak self] in
             let app = AXSearch.app(target: target, bound: bound)
             let (name, found, complete) = AXSearch.collect(of: app, mapping: mapping, limit: 300, maxNodes: 4000)
+            let window = voiceLinks ? app.flatMap(Executor.focusedWindow) : nil
+            let page = window?.first(maxNodes: 300, where: { $0.role == "AXWebArea" })
+            let tab = window.flatMap(VoiceObservation.selectedTab)
+            let pageID = page.flatMap { VoiceObservation.token(VoiceObservation.address($0)) }
+            let ready = page.map { VoiceObservation.ready($0) } ?? false
             let els = found.map { node, info in
                 var item = info
                 // Unknown is distinct from an explicitly enabled control.
                 item.enabled = node.attr(kAXEnabledAttribute) as? Bool
+                if voiceLinks && node.role == "AXLink" {
+                    item.link_token = VoiceObservation.token(VoiceObservation.address(node))
+                }
                 return item
             }
             let wins = AXSearch.windowRects(of: app, mapping: mapping)
@@ -652,6 +663,11 @@ public final class ClientSession {
                 var reply = AXResult(queryID: q.query_id, app: name, elements: els, windows: wins,
                                      frame: mapping.map { [$0.shotW, $0.shotH] })
                 reply.complete = complete && !wins.isEmpty
+                if let window, let pageID {
+                    reply.window_token = String(CFHash(window.element)) + "/" + (tab.map { String(CFHash($0.element)) } ?? "")
+                    reply.page_token = pageID
+                    reply.page_ready = ready
+                }
                 self.send(EventType.axResult, reply)
                 self.events.axQuery(q, els.count, Date().timeIntervalSince(t0) * 1000)
             }
@@ -950,7 +966,7 @@ public final class ClientSession {
                "com.microsoft.edgemac"].contains(app.bundleIdentifier ?? ""),
               let window = Executor.focusedWindow(app),
               let web = window.first(maxNodes: 300, where: { $0.role == "AXWebArea" }),
-              (web.attr("AXBusy") as? Bool) != true,
+              VoiceObservation.ready(web),
               let current = (web.attr(kAXURLAttribute) as? URL)
                   ?? web.string(kAXURLAttribute).flatMap({ URL(string: $0) }),
               sameWebDestination(requested, current),
@@ -1484,6 +1500,21 @@ public final class ClientSession {
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
+            if let reference = cmd.required_window {
+                // Never fall back to a system-wide keystroke after a focus change.
+                let result: ExecOutcome
+                if verifyVoice, case .type(let text) = command, cmd.local_control == nil,
+                   cmd.browser_bundle == nil, cmd.edit_bundle == nil {
+                    result = backend.insertPinned(text, reference: reference, active: { self.generation == ticket })
+                } else {
+                    result = ControlRun.failure("stale_target")
+                }
+                DispatchQueue.main.async {
+                    guard self.generation == ticket else { return }
+                    self.finish(cmd, result)
+                }
+                return
+            }
             if let control = cmd.local_control {
                 if control["op"] == "lock_screen" && !lockAllowed {
                     DispatchQueue.main.async {
@@ -1501,6 +1532,9 @@ public final class ClientSession {
                 }
                 return
             }
+            let observe = verifyVoice ? VoiceObservation.snapshot(command, kind: cmd.scoped_kind,
+                browser: cmd.browser_bundle != nil) : nil
+            guard self.generation == ticket else { return }
             let out: ExecOutcome
             if let bundle = cmd.edit_bundle {
                 out = backend.scopedAction(cmd.scoped_kind, bundle: bundle, command: command, areas: areas,
@@ -1535,6 +1569,24 @@ public final class ClientSession {
                     return
                 }
                 out = result
+            }
+            if out.ok, let observe {
+                self.axWork.async {
+                    var result = out
+                    let deadline = ProcessInfo.processInfo.systemUptime + 1.4
+                    while self.generation == ticket && ProcessInfo.processInfo.systemUptime < deadline {
+                        if let change = observe() {
+                            result.observed["change"] = change
+                            break
+                        }
+                        Thread.sleep(forTimeInterval: 0.12)
+                    }
+                    DispatchQueue.main.async { [result] in
+                        guard self.generation == ticket else { return }
+                        self.finish(cmd, result)
+                    }
+                }
+                return
             }
             if verifyVoice, out.ok, out.observed["open"] == "url", case .open(let address) = command,
                let requested = URL(string: address) {

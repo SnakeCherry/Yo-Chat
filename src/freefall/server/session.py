@@ -23,6 +23,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import assistant, draw, instant
+from ..assistant import voice_steps
 from ..assistant import metrics, openwhispr, voice_memory, voice_result
 from ..assistant import context as desktop, control, download, login, mpvcontrol, ocr, photobooth, place, quick, rebuild, screen, shadow100, shazam, wake
 from ..app_notes import AppNotes
@@ -1333,6 +1334,7 @@ class Session:
             return False
         finally:
             child.close()
+        self.music_progress = asyncio.Event()
         self.music_channel = channel
         self.music_file = file
         self.shuffling = bool(playlist)
@@ -1444,13 +1446,27 @@ class Session:
                         and not self.guard_tripped() and not self.frames_held
                         and (match := re.fullmatch(r"(pause|resume|play)(?: (?:the )?(?:music|song|playback|it))?[.!?]*", text, re.I))):
                     self.music_paused = match[1].lower() == "pause"
+                    process = self.music_process
+                    if hasattr(self, "music_progress"):
+                        self.music_progress.clear()
                     try:
                         self.music_process.send_signal(signal.SIGSTOP if self.music_paused else signal.SIGCONT)
                     except ProcessLookupError:
                         self.stop_music()
                         await self.assistant_notice("Track finished")
                         return
-                    await self.assistant_notice("Music paused" if self.music_paused else "Music resumed")
+                    if feedback := voice_result.current.get():
+                        if self.music_paused:
+                            if await asyncio.to_thread(mpvcontrol.is_stopped, process.pid) and self.music_process is process:
+                                feedback.report = "The music player is paused."
+                        else:
+                            with suppress(TimeoutError):
+                                await asyncio.wait_for(self.music_progress.wait(), 1.5)
+                                if self.music_process is process:
+                                    feedback.report = "Music playback is advancing."
+                        await self.assistant_notice(feedback.report or "Music control unconfirmed.")
+                    else:
+                        await self.assistant_notice("Music paused" if self.music_paused else "Music resumed")
                     return
                 if (not (self.music_process and self.music_process.poll() is None)
                         and (mode or self.mode) in ("drive", "background") and not self.target_app
@@ -1458,7 +1474,7 @@ class Session:
                     outcome = await asyncio.to_thread(mpvcontrol.apply, mpv[1])
                     if outcome:
                         router.record("Native", action="mpv_" + outcome.replace(" ", "_"))
-                        await self.assistant_notice("Music " + outcome)
+                        await self.assistant_notice("Music control requested." if voice_result.current.get() else "Music " + outcome)
                         return
                 pending = self.youtube_until > time.monotonic()
                 self.youtube_until = 0.0
@@ -1594,6 +1610,13 @@ class Session:
                 recent = self.browser_history.last(time.monotonic(), bundle)
                 if selected_song:
                     intent, route = selected_song, "Native"
+                elif (voice_result.current.get() and self.owner
+                      and (compound := await voice_steps.editor_request(router, text))):
+                    if ("assistant.localControls" not in self.capabilities or self.local or self.target_app
+                            or self.private_capture or (mode or self.mode) != "drive"):
+                        await self.assistant_notice("This requires a connected Mac in Drive mode.")
+                        return
+                    intent, route = compound, "Native"
                 else:
                     intent, route, text = await router.route(
                         text, contextual=contextual, recent=recent, editing=editing,
@@ -1990,13 +2013,21 @@ class Session:
                         lines = await screen.run(self, b, screen.parse(intent.text))
                     except screen.Unverified as exc:
                         raise instant.InstantError(str(exc)) from exc
+                elif intent.steps and (feedback := voice_result.current.get()) and self.mode in ("drive", "background"):
+                    if not await voice_steps.run(self, b, intent.steps, lines, feedback):
+                        feedback.partial = True
+                        self.stopped.add(t.id)
+                        self.tasks.note("Voice sequence stopped before completion", t.id)
+                        await self.assistant_notice(feedback.facts(self.mode))
                 elif intent.steps:
                     await b.raw(lines, stop_on_error=True)
                 else:
                     await b.raw(lines)
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
-            if failed or len(b.timings) < len(lines):
+            if (feedback := voice_result.current.get()) and feedback.partial:
+                status = "stopped"
+            elif failed or len(b.timings) < len(lines):
                 status = "error" if failed else "stopped"
                 self.stopped.add(t.id)
                 why = (
@@ -2073,6 +2104,7 @@ class Session:
                 if feedback and feedback.close_requested:
                     feedback.close_verified = bool(status == "done" and b and getattr(b.executor, "verified_control", False))
                 if (feedback and feedback.agent is self.live and self.live is not None and status == "done"
+                        and (feedback.turn is None or getattr(self.live.backend, "turn", None) == feedback.turn)
                         and self.mode in ("drive", "background") and b and intent.operation != "close"
                         and intent.kind in ("open", "named_window")):
                     ref = getattr(b.executor, "window_ref", None)
@@ -2093,6 +2125,12 @@ class Session:
                 elif feedback and status == "done" and self.mode in ("drive", "background"):
                     if b and not intent.steps and len(b.timings) == 1:
                         feedback.report = getattr(b.executor, "control_report", "")
+                    if intent.kind == "song" and self.music_file == Path(intent.text):
+                        progress = self.music_progress
+                        with suppress(TimeoutError):
+                            await asyncio.wait_for(progress.wait(), 1.6)
+                            if self.music_file == Path(intent.text) and progress is self.music_progress:
+                                feedback.report = "Music playback is advancing."
                     await self.assistant_notice(feedback.facts(self.mode) if not feedback.error else "Result unconfirmed.")
                 elif status == "done" and intent.kind == "sequence" and intent.text == assistant.DICTATION_HINT:
                     await self.assistant_notice(assistant.DICTATION_HINT)
@@ -2118,6 +2156,14 @@ class Session:
                     await self.assistant_notice(
                         ({"window": "Done · ", "media": "Done · ", "edit": "Done · ", "browser": "Done · ", "pause_media": "Paused ", "close_window": "Closed ", "close_claude": "Closed ", "song": "Opened song · ", "sequence": "Done · "}.get(intent.kind, "Opened ") + target) + (" in the background" if self.mode == "background" else "")
                     )
+                if feedback:
+                    observed = bool(feedback.web_visible and feedback.web_ack or feedback.close_verified
+                                    or feedback.report and not feedback.partial)
+                    source = "document" if web_visible else "steps" if feedback.completed else "client" if observed else "none"
+                    outcome = ("partial" if feedback.partial and feedback.completed else
+                               "failed" if feedback.error else "observed" if observed else "unconfirmed")
+                    router.record("Voice", event="evidence", action=intent.kind, evidence=source,
+                                  outcome=outcome, elapsed_ms=round((time.monotonic() - feedback.started) * 1000))
             if self.telemetry:
                 self._log_instant(intent.kind, status, b.timings if b else ())
         self.tasks.done(t.id)
@@ -2290,6 +2336,7 @@ class Session:
         token = voice_result.current.set(feedback)
         try:
             previous = getattr(self, "job", None)
+            old_download = getattr(self, "download_job", None)
             side_jobs = set(getattr(self, "side_jobs", ()))
             if followup:
                 self.idle()
@@ -2319,6 +2366,8 @@ class Session:
             if feedback.turn is not None and not feedback.error:
                 if job is not None and job is not previous and not job.done():
                     return feedback, job
+                if (download_task := getattr(self, "download_job", None)) and download_task is not old_download:
+                    return feedback, download_task
                 pending = set(getattr(self, "side_jobs", ())) - side_jobs
                 if len(pending) == 1:
                     return feedback, pending.pop()

@@ -459,7 +459,7 @@ class LiveAgent:
                     task.cancel()
         elif ev.kind == "transcript_in":
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
-            self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
+            self.trace.append({"t": round(s.clock.now(), 3), "user": "local voice" if self.backend.name == "local-voice" else self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
             if ev.final and self.backend.name == "local-voice":
                 await self.backend.reply(s, self, ev.text)
@@ -482,7 +482,7 @@ class LiveAgent:
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
             if self.agent_text.strip():
-                self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
+                self.trace.append({"t": round(s.clock.now(), 3), "agent": "local voice" if self.backend.name == "local-voice" else self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
             self.agent_text = ""
         elif ev.kind == "usage" and ev.usage:

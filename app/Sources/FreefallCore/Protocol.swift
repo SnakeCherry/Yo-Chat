@@ -251,6 +251,7 @@ public struct AXQuery: Codable, Equatable, Sendable {
 
 /// One actionable element, frame in screenshot pixels of the latest frame.
 public struct AXElementInfo: Codable, Equatable, Sendable {
+    public var link_token: String?
     public var role: String
     public var title: String?
     public var label: String?
@@ -296,6 +297,9 @@ public struct AXElementInfo: Codable, Equatable, Sendable {
 }
 
 public struct AXResult: Codable, Equatable, Sendable {
+    public var window_token: String?
+    public var page_token: String?
+    public var page_ready: Bool?
     /// True only for a readable window tree walked below both budgets.
     public var complete: Bool?
     public var query_id: String
@@ -551,6 +555,7 @@ public struct WireCommand: Codable, Equatable, Sendable {
     public var ax_only: Bool?
     public var close_claude: Bool?
     public var local_control: [String:String]?
+    public var required_window: String?
     public var browser_bundle: String?
     public var edit_bundle: String?
     public var scoped_kind: String?

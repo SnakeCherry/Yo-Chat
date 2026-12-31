@@ -143,6 +143,11 @@ class LocalVoice(OpenAIRealtimeBackend):
         overflow = False
         async for event in super().events():
             if event.kind in ("transcript_out", "audio_out"):
+                if not self._responses or self._responses[0][0] != self.turn:
+                    continue
+                if len(spoken) > 8192:
+                    overflow = True
+                    continue
                 spoken += event.text if event.kind == "transcript_out" else ""
                 if event.kind == "audio_out":
                     overflow |= len(audio) + len(event.audio) > 48000 * 30
@@ -162,7 +167,11 @@ class LocalVoice(OpenAIRealtimeBackend):
                     line = required or (spoken if valid else "I can't confirm any Mac action from this conversation.")
                     yield LiveEvent("transcript_out", text=line)
                     if valid and audio and not overflow and (not required or len(audio) <= 48000 * 12):
-                        yield LiveEvent("audio_out", audio=bytes(audio))
+                        # Respect the transport frame limit after verifying the full transcript.
+                        for offset in range(0, len(audio), 24000):
+                            if turn != self.turn:
+                                break
+                            yield LiveEvent("audio_out", audio=bytes(audio[offset:offset + 24000]))
                     else:
                         yield LiveEvent("interrupted")
                 spoken = ""
@@ -201,7 +210,7 @@ class LocalVoice(OpenAIRealtimeBackend):
                 if job.done():
                     status = feedback.facts(session.mode)
                 else:
-                    status = {}
+                    status = (feedback, job)
         except Exception:
             status = "I couldn't process that command. Check Yo Chat."
         finally:
