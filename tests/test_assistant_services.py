@@ -47,6 +47,9 @@ def test_launch_only_what_is_missing(monkeypatch, tmp_path):
 
 
 def test_speech_config():
+    args = svc.commands()[svc.SPEECH_PORT]
+    assert args[args.index("--max-context") + 1] == "0"
+    assert "--no-context" not in args
     assert spark_environment()["FREEFALL_WHISPER_LOCAL_BASE_URL"] == "http://127.0.0.1:18178/v1"
 
 

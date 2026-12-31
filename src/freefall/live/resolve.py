@@ -25,6 +25,8 @@ from ..commands import POINTER, Command, element_name, parse_line
 from ..elements import ElementStore, ElementTable
 from ..providers.base import Message
 from ..types import Frame
+from . import regions
+from . import spatial
 
 TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"}
 BUTTON_ROLES = {
@@ -114,7 +116,8 @@ def words(text: str) -> list[str]:
 def frame_key(frame: Frame | None):
     if frame is None:
         return None
-    return (frame.display, frame.width, frame.height, hashlib.sha256(frame.jpeg).digest())
+    return (frame.display, frame.width, frame.height, frame.meta.get("hold_generation"),
+            frame.meta.get("display"), hashlib.sha256(frame.jpeg).digest())
 
 
 @dataclass
@@ -293,6 +296,9 @@ class Resolver:
         self.grounder = grounder
         self.frame = frame
         self.chooser = chooser  # a Decider; None disables the choice tier
+        self.last_region_hit = None
+        self._ocr_entry = self._ocr_expiry = None
+        self.icon_cache = spatial.IconCache()
         self.max_choices = max_choices
         self.stats = {"ax": 0, "ocr": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
 
@@ -353,26 +359,120 @@ class Resolver:
         except TimeoutError:
             pass  # The table can be truncated or the client may not push one.
 
+    def count(self, name, amount=1):
+        self.stats[name] = self.stats.get(name, 0) + amount
+
+    async def region_context(self, name, frame):
+        key = frame_key(frame)
+        elements = await self.ax_query() if self.ax_query else []
+        if elements is None or frame_key(self.frame()) != key:
+            return None
+        region = regions.scope(name, frame, elements)
+        if region is None:
+            return None
+        return key, region, list(regions.candidates(elements, region, frame))
+
+    async def region_image(self, region, frame, key):
+        tile = await asyncio.to_thread(region.crop, frame)
+        if tile is None or frame_key(self.frame()) != key:
+            return None
+        self.count("region_images")
+        self.count("pixels_avoided", frame.width * frame.height - tile.width * tile.height)
+        return tile
+
+    async def find_region(self, target, name):
+        started = time.perf_counter()
+        frame = self.frame()
+        if not frame or not target.strip():
+            return None
+        context = await self.region_context(name, frame)
+        if not context:
+            return None
+        key, region, candidates = context
+        hits = [(el, pt) for el, pt in candidates if regions.named(el, target)]
+        if hits:
+            if len(hits) != 1 or hits[0][0].get("enabled") is False:
+                return None
+            point, via = hits[0][1], "region_ax"
+        else:
+            if not self.grounder:
+                return None
+            cache_key = (key, frame.seq, region, target)
+            if self.last_region_hit and self.last_region_hit[0] == cache_key:
+                point, via = self.last_region_hit[1], "region_cache"
+            else:
+                tile = await self.region_image(region, frame, key)
+                if not tile:
+                    return None
+                try:
+                    async with asyncio.timeout(15):
+                        local = await self.grounder.locate(target, tile)
+                    point = region.project(local) if local else None
+                except Exception:
+                    return None
+                if point is None or frame_key(self.frame()) != key:
+                    return None
+                self.last_region_hit = (cache_key, point)
+                via = "region_grounder"
+        if any(el.get("enabled") is False and regions.box(el, frame).contains(point) for el, _ in candidates):
+            return None
+        self.count(via)
+        return Found(*point, target, via, (time.perf_counter()-started)*1000, ocr_frame=key)
+
+    async def _spatial(self, target, request, started):
+        # Resolve the whole description before fuzzy AX matching can select
+        # the anchor itself. An ambiguous match must not become a guess.
+        frame = self.frame()
+        if frame is None:
+            return None
+        key = frame_key(frame)
+        elements = await self.ax_query() if self.ax_query else []
+        if elements is None or ((latest := self.frame()) is not frame and frame_key(latest) != key):
+            return None
+        result = await spatial.locate(request, elements, frame, self.icon_cache, key)
+        if result is None or ((latest := self.frame()) is not frame and frame_key(latest) != key):
+            return None
+        box, via = result
+        self.stats[via] = self.stats.get(via, 0) + 1
+        return Found(*box.center, target, via, (time.perf_counter() - started) * 1000, ocr_frame=key)
+
+    def _forget_ocr(self):
+        if self._ocr_expiry:
+            self._ocr_expiry.cancel()
+        self._ocr_entry = self._ocr_expiry = None
+
     async def _ocr(self, target: str, t0: float) -> Found | None:
         request = f"click {target}"
         if not ocr.safe_phrase(request):
             return None
         frame = self.frame()
         if frame is None:
+            self._forget_ocr()
             return None
+        key = frame_key(frame)
         try:
-            async with asyncio.timeout(3):
-                data = await asyncio.to_thread(ocr.read_frame, frame)
+            entry = self._ocr_entry
+            if entry and entry[0] == key and time.monotonic() < entry[1]:
+                data = entry[2]
+                self.count("ocr_cache")
+            else:
+                self._forget_ocr()
+                async with asyncio.timeout(3):
+                    data = await asyncio.to_thread(ocr.read_frame, frame)
+                latest = self.frame()
+                if frame_key(latest) != key:
+                    return None
+                if data:
+                    self._forget_ocr()
+                    self._ocr_entry = (key, time.monotonic() + 2, data)
+                    self._ocr_expiry = asyncio.get_running_loop().call_later(2, self._forget_ocr)
             result = ocr.plan(data, request) if data else None
         except Exception:
-            return None  # Vision is optional, including on non-Mac servers.
+            self._forget_ocr()
+            return None
         if not result or result[0] != "click" or ocr.RISKY.search(result[3]):
             return None
         _, x, y, _ = result
-        latest = self.frame()
-        key = frame_key(frame)
-        if frame_key(latest) != key:
-            return None
         if not (0 <= x < frame.width and 0 <= y < frame.height):
             return None
         return Found(x, y, target, "ocr", (time.perf_counter() - t0) * 1000, 0.8, ocr_frame=key)
@@ -380,7 +480,31 @@ class Resolver:
     async def find(self, target: str, *, wait_s: float = 1.5) -> Found | None:
         """AX first (retrying briefly: the element may be about to appear),
         then local OCR, text choice and the grounder."""
+        target, region = regions.split_target(target)
+        label = regions.normal(target).removeprefix("the ")
+        if regions.ORDINAL.fullmatch(label) or (region and label == "button"):
+            started = time.perf_counter()
+            frame = self.frame()
+            if not frame or not self.ax_query:
+                return None
+            elements = await self.ax_query()
+            key = frame_key(frame)
+            current = self.frame()
+            if not elements or (current is not frame and frame_key(current) != key):
+                return None
+            point = regions.select(label, region, elements, frame)
+            if not point:
+                return None
+            self.count("ax_ordered")
+            return Found(*point, target, "ax_ordered", (time.perf_counter()-started)*1000, ocr_frame=key)
+        if region:
+            return await self.find_region(target, region)
         t0 = time.perf_counter()
+        if request := spatial.parse(target):
+            hit = await self._spatial(target, request, t0)
+            if hit is None:
+                self.stats["miss"] += 1
+            return hit
         deadline = t0 + wait_s
         cands: list[dict] | None = None
         blocked = []

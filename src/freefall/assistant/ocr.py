@@ -15,28 +15,27 @@ import subprocess
 import tempfile
 import sys
 import threading
+import time
 from contextlib import suppress
 from pathlib import Path
 
 from .. import instant
-from . import ROOT, context, locate, voice_result
+from . import ROOT, context, locate, metrics, voice_result
+from .vision_worker import worker
 
 SWIFT = r'''
 import Foundation
 import Vision
 import AppKit
 
-guard CommandLine.arguments.count == 2 || CommandLine.arguments.count == 4 else { exit(2) }
-let path = CommandLine.arguments[1]
-let input: Data? = path == "-" ? FileHandle.standardInput.readDataToEndOfFile() : FileManager.default.contents(atPath: path)
-guard let data = input,
-      let rep = NSBitmapImageRep(data: data), let image = rep.cgImage else { fputs("no image\n", stderr); exit(2) }
+func recognize(_ data: Data, _ w: Double, _ h: Double) throws -> Data {
+guard let rep = NSBitmapImageRep(data: data), let image = rep.cgImage else { throw CocoaError(.fileReadCorruptFile) }
 let request = VNRecognizeTextRequest()
 request.recognitionLevel = .accurate
 request.usesLanguageCorrection = false
 try VNImageRequestHandler(cgImage: image).perform([request])
 var screen = NSScreen.screens.first?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
-if CommandLine.arguments.count == 4, let w = Double(CommandLine.arguments[2]), let h = Double(CommandLine.arguments[3]), w > 0, h > 0 {
+if w > 0, h > 0 {
     screen = CGRect(x: 0, y: 0, width: w, height: h)
 }
 var lines: [[String: Any]] = []
@@ -52,7 +51,29 @@ for observation in request.results ?? [] {
     lines.append(["line": text, "words": words])
 }
 let out: [String: Any] = ["screen": [Double(screen.width), Double(screen.height)], "lines": lines]
-print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
+return try JSONSerialization.data(withJSONObject: out)
+}
+
+if CommandLine.arguments == [CommandLine.arguments[0], "--worker"] {
+    while true {
+        var fd = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+        guard poll(&fd, 1, 30000) > 0, let line = readLine() else { break }
+        autoreleasepool {
+            let fields = line.split(separator: " ", maxSplits: 2)
+            guard fields.count == 3, let w = Double(fields[0]), let h = Double(fields[1]),
+                  let data = Data(base64Encoded: String(fields[2])),
+                  let out = try? recognize(data, w, h) else { exit(2) }
+            FileHandle.standardOutput.write(out + Data([10]))
+        }
+    }
+} else {
+    let args = CommandLine.arguments
+    guard args.count == 2 || args.count == 4 else { exit(2) }
+    let data = args[1] == "-" ? FileHandle.standardInput.readDataToEndOfFile() : FileManager.default.contents(atPath: args[1])
+    guard let data else { exit(2) }
+    let out = try recognize(data, args.count == 4 ? Double(args[2]) ?? 0 : 0, args.count == 4 ? Double(args[3]) ?? 0 : 0)
+    FileHandle.standardOutput.write(out + Data([10]))
+}
 '''
 
 # Words that must never be clicked on the strength of recognised text alone.
@@ -110,11 +131,7 @@ def read_frame(frame):
     """Recognise only the supplied session image, in frame pixels."""
     if sys.platform != "darwin" or not frame.jpeg or min(frame.width, frame.height) <= 0:
         return None
-    done = subprocess.run(
-        [str(binary()), "-", str(frame.width), str(frame.height)],
-        input=frame.jpeg, capture_output=True, timeout=3, check=True,
-    )
-    return json.loads(done.stdout)
+    return worker.read(binary(), frame.jpeg, frame.width, frame.height, 3)
 
 
 def read_region(rect=None):
@@ -129,12 +146,11 @@ def read_region(rect=None):
         if rect:
             x, y, w, h = (int(v) for v in rect)
             subprocess.run(["/usr/sbin/screencapture", "-x", "-R", f"{x},{y},{w},{h}", "-t", "png", name], check=True, timeout=10)
-            args = [str(exe), name, str(w), str(h)]
+
         else:
             subprocess.run(["/usr/sbin/screencapture", "-x", "-m", "-t", "png", name], check=True, timeout=10)
-            args = [str(exe), name]
-        done = subprocess.run(args, capture_output=True, text=True, timeout=20, check=True)
-        data = json.loads(done.stdout)
+            w = h = 0
+        data = worker.read(exe, Path(name).read_bytes(), w, h, 20)
         data["origin"] = (x, y) if rect else (0, 0)
         return data
     finally:
@@ -365,7 +381,10 @@ async def handle(s, text):
     with suppress(TimeoutError, ValueError):
         links = await browser_links(s, phrase)
     try:
+        started = time.monotonic()
         data = await asyncio.to_thread(read_screen)
+        if timing := metrics.voice.get():
+            timing.router.record("Voice", ocr_ms=(time.monotonic()-started)*1000)
     except Exception:
         return False
     if front != getattr(s, "state", {}).get("frontmost_bundle"):

@@ -1874,3 +1874,74 @@ def test_voice_badge_choice_requires_verified_number(router, monkeypatch):
     recog.transcribe.return_value = "Two."
     speak()
     s.start.assert_awaited_once_with("Two.", user=True)
+
+
+@pytest.mark.parametrize("phrase", ["Yo Chat, click the gear icon.", "wait until Settings is enabled then click Settings"])
+def test_voice_screen_without_provider(router, monkeypatch, phrase):
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+    monkeypatch.setattr(router, "route", AsyncMock(side_effect=AssertionError("unexpected inference route")))
+
+    async def go():
+        async with client("drive") as (ws, s):
+            s.owner = True
+            s.capabilities = {"ax.query"}
+            s.ax_snapshot = AsyncMock(return_value=dict(
+                app="Finder", windows=[[0, 0, 128, 96]], complete=True, frame=[128, 96],
+                elements=[dict(role="AXButton", title="Settings", x=50, y=30, w=20, h=20, enabled=True)]))
+            await s.start(phrase, user=True)
+            cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            assert cmd["line"] == "click 60 40"
+            await ack(ws, cmd)
+            await s.job
+            router.route.assert_not_awaited()
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("mode", ["handsfree", "ptt"])
+def test_voice_latency_to_first_ack_without_content(router, monkeypatch, mode):
+    from freefall.assistant import metrics
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+    router.settings["timings"] = True
+
+    async def go():
+        async with client("drive") as (ws, s):
+            s.owner = True
+            s.capabilities = {"ax.query"}
+            monkeypatch.setattr(s.handsfree, "accept", AsyncMock(return_value=True))
+            early = SimpleNamespace(take=AsyncMock(return_value="Yo Chat, click the gear icon"))
+            await s.listen(b"", early, handsfree=True if mode == "handsfree" else None)
+            assert metrics.voice.get() is None
+            query = await until(ws, "ax.query")
+            await send(ws, "ax.result", query_id=query["query_id"], app="PrivateApp",
+                       windows=[[0, 0, 128, 96]], complete=True, frame=[128, 96],
+                       elements=[dict(role="AXButton", title="Settings", x=50, y=30, w=20, h=20, enabled=True)])
+            cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, cmd)
+            await s.job
+
+    asyncio.run(go())
+    path = assistant.ROOT / "logs/timings.jsonl"
+    raw = path.read_text()
+    assert all(secret not in raw for secret in ("PrivateApp", "Settings", "gear icon"))
+    rows = [json.loads(line) for line in raw.splitlines()]
+    first, = [r for r in rows if "to_send_ms" in r]
+    assert first["first_ack_ms"] >= first["to_send_ms"] >= first["text_to_send_ms"] >= 0
+    assert first["mode"] == mode and first["acknowledged"]
+    assert any("ax_ms" in r for r in rows)
+    assert f"{mode} acknowledged 1/1" in metrics.report(path)
+
+
+def test_count_transcribed_routes_once_and_keep_unclassified(tmp_path):
+    from freefall.assistant.metrics import report
+
+    path = tmp_path / "timings.jsonl"
+    rows = [
+        dict(route="Voice", request="a", transcription_ms=10),
+        dict(route="Voice", request="b", transcription_ms=20),
+        dict(route="Spark", request="a", routing_ms=4),
+        dict(route="Native", request="a", action="ocr_click"),
+        dict(route="Spark", request="typed", outcome="done"),
+    ]
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    assert "Native 1, Local 0, Spark 0, unclassified 1" in report(path)

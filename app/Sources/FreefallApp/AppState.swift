@@ -396,6 +396,13 @@ final class AppState: ObservableObject {
     private var replyOwnsMic = false
     private var replyObservers: [(NotificationCenter, NSObjectProtocol)] = []
     private var audioReplyID: String?  // under audioWatchLock
+    @Published var handsFreeAtLaunch = true {
+        didSet {
+            defaults.set(handsFreeAtLaunch, forKey: "handsFreeAtLaunch")
+            if !handsFreeAtLaunch { launchWakePending = false }
+        }
+    }
+    private(set) var launchWakePending = true
     @Published var wakeToken: String?
     @Published var wakeState = "off"
     private var wakeObservers: [(NotificationCenter, NSObjectProtocol)] = []
@@ -403,7 +410,7 @@ final class AppState: ObservableObject {
     var session: ClientSession? {
         willSet {
             if session !== newValue {
-                setHandsFree(false)
+                if session != nil { setHandsFree(false) }
                 services = [:]
                 assistantOffer = [:]
             }
@@ -434,6 +441,7 @@ final class AppState: ObservableObject {
          loginItem: LaunchAtLogin = LaunchAtLogin(), microphones: AudioInputListing = CoreAudioInputs(),
          mic: any MicrophoneStreaming = MicStreamer()) {
         self.defaults = store
+        handsFreeAtLaunch = store.object(forKey: "handsFreeAtLaunch") as? Bool ?? true
         if let data = store.data(forKey: "handsfreeShortcut") {
             wakeShortcut = try? JSONDecoder().decode(Shortcut.self, from: data)
         }
@@ -872,13 +880,17 @@ final class AppState: ObservableObject {
                 self.assistantOffer = data
             }
             if event == "assistant.services", data["speech"] != "ready" { self.endReply() }
-            if event == "assistant.services" { self.services = data }
+            if event == "assistant.services" {
+                self.services = data
+                self.startLaunchWakeIfReady()
+            }
         }
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
             self.status = .connected
             self.brainSession = created.session
             self.brainReportsVoiceLocal = created.voice_local
+            self.startLaunchWakeIfReady()
             self.rememberedTaskIDs.removeAll()
             self.sendMemory()  // before any queued request, so its plan gets it
             let queued = self.pendingText
@@ -1151,8 +1163,20 @@ final class AppState: ObservableObject {
     }
 
     // MARK: - Local hands-free
+    // Connection and service health may arrive in either order. Consume the
+    // launch attempt before starting so a later health update cannot rearm it.
+    func startLaunchWakeIfReady() {
+        guard launchWakePending, handsFreeAtLaunch, status == .connected,
+              services["speech"] == "ready" else { return }
+        launchWakePending = false
+        guard !quietSessions, replyID == nil, wakeToken == nil, !listening, !live,
+              AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
+        setHandsFree(true)
+    }
+
     /// `clear` (the keyboard shortcut) also drops a stuck task, prompt or "Paused" state.
     func setHandsFree(_ on: Bool, switchingToTalk: Bool = false, clear: Bool = false) {
+        launchWakePending = false
         endReply()
         if clear {
             pendingText.removeAll()
