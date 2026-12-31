@@ -66,6 +66,8 @@ class VoiceResult:
             if not self.web_ack:
                 return "I couldn't verify that the browser received the request."
             return self.web_notice(mode)
+        if self.kind == "screen":
+            return self.message or "I don't have a confirmed result yet."
         if self.message:
             return {"result": self.message, **({"window": self.window_name} if self.window_name else {})}
         if mode in ("dry-run", "guide"):
