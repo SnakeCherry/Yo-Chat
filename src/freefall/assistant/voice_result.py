@@ -8,10 +8,12 @@ from contextvars import ContextVar
 class VoiceResult:
     def __init__(self):
         self.agent = None
+        self.turn = None
         self.window_name = ""
         self.preserves_window = False
         self.changed = asyncio.Event()
         self.message = ""
+        self.report = ""
         self.target = ""
         self.kind = ""
         self.error = ""
@@ -19,6 +21,7 @@ class VoiceResult:
         self.expires = 0.0
         self.web = False
         self.web_ack = False
+        self.web_visible = False
         self.close_requested = False
         self.close_verified = False
 
@@ -42,7 +45,6 @@ class VoiceResult:
         if not text or text.startswith(("Heard “", "Spark is working")):
             return
         self.message = " ".join(text.split())[:220]
-        self.changed.set()
 
     def failure(self, code):
         self.error = code or "failed"
@@ -63,18 +65,64 @@ class VoiceResult:
         if self.error:
             return {"outcome": "failed", "reason": self.error, "details": "on screen"}
         if self.web and mode in ("drive", "background"):
+            if mode == "drive" and self.web_ack and self.web_visible:
+                if self.target == "YouTube":
+                    return "YouTube is visible in the browser."
+                return "I can see the requested address in the browser."
             if not self.web_ack:
                 return "I couldn't verify that the browser received the request."
+            if mode == "drive" and self.target == "YouTube":
+                return "I couldn't confirm that YouTube opened."
             return self.web_notice(mode)
-        if self.kind == "screen":
-            return self.message or "I don't have a confirmed result yet."
-        if self.message:
-            return {"result": self.message, **({"window": self.window_name} if self.window_name else {})}
+        if mode in ("drive", "background") and self.report:
+            return self.report
+        if self.message.startswith("Requested ·"):
+            return "I couldn't confirm the result."
+        if self.message.startswith("Unknown destination"):
+            return "I couldn't identify the destination. Please say its full name."
         if mode in ("dry-run", "guide"):
             return {"outcome": "preview only" if mode == "dry-run" else "guidance only",
                     "action": self.kind, "target": self.target}
         # No result yet. Don't announce success or narrate an internal handoff.
-        return {}
+        return "I couldn't verify the result."
 
 
 current: ContextVar[VoiceResult | None] = ContextVar("local_voice_result", default=None)
+
+
+def control_report(intent, observed, mode):
+    """Only allow a client readback specific to the dispatched operation."""
+    if mode not in ("drive", "background") or observed.get("verified") != "true":
+        return ""
+    via = observed.get("via")
+    kind, op = intent.kind, intent.operation
+    if kind == "named_window" and via == "ax-window":
+        return {
+            "close": "The window closed.", "hide": "The app is hidden.",
+            "minimise": "The window is minimized.", "fullscreen": "The window is full screen.",
+            "unfull": "The window is out of full screen.", "restore": "The window is active.",
+            "switch": "The window is active.", "left": "The window is on the left.",
+            "right": "The window is on the right.", "centre": "The window is centered.",
+            "maximise": "The window is maximized.", "monitor": "The window is on the other display.",
+        }.get(op, "")
+    if (kind, op, via) == ("open", "activate", "app-open"):
+        return "The app is active." if mode == "drive" else "The app is running."
+    if (kind, op, via) == ("browser_find", "find", "ax-find"):
+        return "The query is in the find bar." if intent.query else "The find bar is open."
+    if (kind, op, via) == ("youtube", "search", "youtube-search"):
+        return "I can see the YouTube search address."
+    if via == "youtube-progress" and ((kind == "youtube" and op == "play")
+                                      or (kind == "player" and op in ("first", "selected", "resume"))):
+        return "YouTube playback is advancing."
+    if kind == "player":
+        return {
+            ("pause", "youtube-player"): "The player is paused.",
+            ("full", "youtube-player"): "The player is full screen.",
+            ("seek", "youtube-seek"): "The player is at the requested position.",
+            ("skip", "youtube-skip"): "The skip control is gone.",
+        }.get((op, via), "")
+    if kind == "press" and via == "core-audio" and intent.keys in (("volumeup",), ("volumedown",)):
+        percent = observed.get("volume_percent")
+        if isinstance(percent, str) and percent.isascii() and percent.isdigit() and len(percent) <= 3 and int(percent) <= 100:
+            return f"Output volume is at {percent} percent."
+    return ""

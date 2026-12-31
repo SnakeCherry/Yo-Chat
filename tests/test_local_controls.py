@@ -200,9 +200,9 @@ def test_voice_remembers_verified_window_and_keeps_confirmation(router, monkeypa
                 cmd = (await until(ws, "computer.commands"))["cmds"][0]
                 assert cmd["local_control"]["op"] == "activate"
                 await send(ws, "computer.command.results", results=[dict(
-                    cmd_id=cmd["cmd_id"], at=1, ok=True, observed={"verified": "true", "window_ref": ref}
+                    cmd_id=cmd["cmd_id"], at=1, ok=True, observed={"verified": "true", "via": "app-open", "window_ref": ref}
                 )])
-                await opening
+                assert await opening == "The app is active."
                 assert agent.voice_window.reference == ref
                 from dataclasses import replace
 
@@ -260,7 +260,7 @@ def test_live_yes_tracks_actual_close_result(router, monkeypatch, decision, veri
                 if decision:
                     cmd = (await until(ws, "computer.commands"))["cmds"][0]
                     await send(ws, "computer.command.results", results=[dict(
-                        cmd_id=cmd["cmd_id"], at=1, ok=True, observed={"verified": str(verified).lower()}
+                        cmd_id=cmd["cmd_id"], at=1, ok=True, observed={"verified": str(verified).lower(), "via": "ax-window"}
                     )])
                 await s.job
                 if not decision:
@@ -327,7 +327,7 @@ def test_local_live_confirmation_uses_prompt_audio(router, monkeypatch, spoken, 
                     cmd = (await until(ws, "computer.commands"))["cmds"][0]
                     assert cmd["local_control"]["target"] == FIREFOX
                     await send(ws, "computer.command.results", results=[dict(
-                        cmd_id=cmd["cmd_id"], at=1, ok=True, observed={"verified": "true"}
+                        cmd_id=cmd["cmd_id"], at=1, ok=True, observed={"verified": "true", "via": "ax-window"}
                     )])
                 await closing
                 report = str(backend._send.await_args.args[0])
@@ -380,3 +380,76 @@ def test_search_stays_scoped(phrase):
     from freefall.assistant.context import match
     intent = match(phrase, FIREFOX)
     assert not intent or intent.kind != "search"
+
+
+@pytest.mark.parametrize("heard,ok,observed,expected", [
+    ("Open You Tube.", True, {"open": "url", "web_visible": "true"}, "YouTube is visible in the browser."),
+    ("Open YouTube.", True, {"open": "url"}, "I couldn't confirm that YouTube opened."),
+    ("Open YouTube.", True, {"verified": "true"}, "I couldn't confirm that YouTube opened."),
+    ("Open YouTube.", False, {"open": "url", "web_visible": "true"}, "That didn't work."),
+])
+def test_youtube_voice_requires_visible_destination(router, monkeypatch, heard, ok, observed, expected):
+    from types import SimpleNamespace
+    from freefall.live.local_voice import LocalVoice
+    from freefall.server import session
+
+    monkeypatch.setattr(assistant, "current", lambda *_: router)
+    stt = SimpleNamespace(transcribe=AsyncMock(return_value=heard))
+    monkeypatch.setattr(session, "make_stt", lambda *_: stt)
+
+    async def run():
+        async with client("drive", stt="whisper-local") as (ws, s):
+            s.capabilities.update(["assistant.localControls", "assistant.browser", "assistant.edit"])
+            backend = LocalVoice()
+            backend._send = AsyncMock()
+            agent = SimpleNamespace(closed=False, backend=backend)
+            s.live = agent
+            try:
+                backend._utterance = b"\x40\x01" * 12000
+                task = asyncio.create_task(backend.reply(s, agent, "Open YouTube."))
+                cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                assert cmd["line"] == 'open "https://www.youtube.com/"'
+                backend._send.assert_not_awaited()
+                await send(ws, "computer.command.results", results=[
+                    dict(cmd_id=cmd["cmd_id"], at=1, ok=ok, observed=observed)
+                ])
+                await task
+                await s.job
+                assert backend._required_line.startswith(expected)
+                backend._send.assert_awaited_once()
+            finally:
+                s.live = None
+
+    asyncio.run(asyncio.wait_for(run(), 7))
+
+
+@pytest.mark.parametrize("phrase,observed,expected", [
+    ("Type hello", {"text_matched": "true"}, "verified the text"),
+    ("Type hello", {"verified": "true"}, "couldn't verify"),
+    ("Volume up", {"verified": "true", "via": "core-audio", "volume_percent": "41"}, "41 percent"),
+    ("Volume up", {"verified": "true", "via": "app-open"}, "couldn't verify"),
+])
+def test_voice_readback(router, monkeypatch, phrase, observed, expected):
+    from types import SimpleNamespace
+    from freefall.server import session
+
+    monkeypatch.setattr(assistant, "current", lambda *_: router)
+    stt = SimpleNamespace(transcribe=AsyncMock(return_value=phrase))
+    monkeypatch.setattr(session, "make_stt", lambda *_: stt)
+
+    async def run():
+        async with client("drive", stt="whisper-local") as (ws, s):
+            s.capabilities.update(["assistant.localControls", "assistant.windowActions"])
+            agent = SimpleNamespace(closed=False)
+            s.live = agent
+            try:
+                task = asyncio.create_task(s.local_voice_command(agent, phrase, b"\x40\x01" * 12000))
+                cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                await send(ws, "computer.command.results", results=[
+                    dict(cmd_id=cmd["cmd_id"], at=1, ok=True, observed=observed)
+                ])
+                assert expected in await task
+            finally:
+                s.live = None
+
+    asyncio.run(asyncio.wait_for(run(), 5))

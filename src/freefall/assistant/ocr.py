@@ -336,7 +336,7 @@ class Picks:
         if self.s.stopping or self.s.guard_tripped():
             return True
         await click(near[0]["x"], near[0]["y"])
-        await self.s.assistant_notice(f"Clicked “{phrase}” number {n}")
+        await self.s.assistant_notice(f"Click sent to “{phrase}” number {n}")
         return True
 
 
@@ -424,5 +424,5 @@ async def handle(s, text):
             await s.assistant_notice(f"“{phrase}” appears {len(found)} times on screen. Say more of the name.")
         return True
     await click(decision[1], decision[2])
-    await s.assistant_notice("Clicked “" + phrase + "”")
+    await s.assistant_notice("Click sent to “" + phrase + "”")
     return True

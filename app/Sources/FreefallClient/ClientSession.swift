@@ -931,6 +931,34 @@ public final class ClientSession {
         return nil
     }
 
+    // Compare locally. No browser history, address or page content leaves the Mac.
+    static func sameWebDestination(_ requested: URL, _ current: URL) -> Bool {
+        guard let a = URLComponents(url: requested, resolvingAgainstBaseURL: false),
+              let b = URLComponents(url: current, resolvingAgainstBaseURL: false),
+              let scheme = a.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              b.scheme?.lowercased() == scheme, let host = a.host?.lowercased(),
+              b.host?.lowercased() == host, a.port == b.port,
+              a.user == nil, b.user == nil, a.password == nil, b.password == nil else { return false }
+        return (a.percentEncodedPath.isEmpty ? "/" : a.percentEncodedPath)
+            == (b.percentEncodedPath.isEmpty ? "/" : b.percentEncodedPath)
+            && a.percentEncodedQuery == b.percentEncodedQuery && a.fragment == b.fragment
+    }
+
+    static func frontWebDestination(_ requested: URL) -> Bool {
+        guard let app = Apps.frontmost,
+              ["org.mozilla.firefox", "com.apple.Safari", "com.google.Chrome", "com.brave.Browser",
+               "com.microsoft.edgemac"].contains(app.bundleIdentifier ?? ""),
+              let window = Executor.focusedWindow(app),
+              let web = window.first(maxNodes: 300, where: { $0.role == "AXWebArea" }),
+              (web.attr("AXBusy") as? Bool) != true,
+              let current = (web.attr(kAXURLAttribute) as? URL)
+                  ?? web.string(kAXURLAttribute).flatMap({ URL(string: $0) }),
+              sameWebDestination(requested, current),
+              Apps.frontmost?.processIdentifier == app.processIdentifier,
+              let focused = Executor.focusedWindow(app) else { return false }
+        return CFEqual(window.element, focused.element)
+    }
+
     static func currentVideo() -> String {
         guard let app = Apps.frontmost, app.bundleIdentifier == "org.mozilla.firefox",
               let window = AXNode.application(pid: app.processIdentifier).node(kAXFocusedWindowAttribute) else { return "" }
@@ -1451,6 +1479,8 @@ public final class ClientSession {
             return CGRect(x: area.minX, y: CGDisplayBounds(CGMainDisplayID()).height - area.maxY,
                           width: area.width, height: area.height)
         } : []
+        let verifyVoice = live?.provider == "local-voice" && config.mode == .drive
+            && config.ownerToken != nil && !config.isPrivate && config.targetApp == nil
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
@@ -1486,7 +1516,46 @@ public final class ClientSession {
             } else if cmd.close_claude == true {
                 out = backend.closeClaude(command)
             } else {
-                out = backend.execute(command, mapping: mapping)
+                var check: (() -> Bool)?
+                if verifyVoice, case .type(let text) = command {
+                    check = Executor.insertionCheck(text)
+                }
+                guard self.generation == ticket else { return }
+                let result = backend.execute(command, mapping: mapping)
+                if result.ok, let check {
+                    self.axWork.asyncAfter(deadline: .now() + 0.12) { [result] in
+                        guard self.generation == ticket else { return }
+                        var checked = result
+                        if check() { checked.observed["text_matched"] = "true" }
+                        DispatchQueue.main.async { [checked] in
+                            guard self.generation == ticket else { return }
+                            self.finish(cmd, checked)
+                        }
+                    }
+                    return
+                }
+                out = result
+            }
+            if verifyVoice, out.ok, out.observed["open"] == "url", case .open(let address) = command,
+               let requested = URL(string: address) {
+                // Launch Services success only acknowledges dispatch. Poll on the
+                // AX queue so a slow browser cannot block the input queue or Stop.
+                let deadline = ProcessInfo.processInfo.systemUptime + 2
+                self.axWork.async {
+                    var result = out
+                    while self.generation == ticket && ProcessInfo.processInfo.systemUptime < deadline {
+                        if Self.frontWebDestination(requested) {
+                            result.observed["web_visible"] = "true"
+                            break
+                        }
+                        Thread.sleep(forTimeInterval: 0.15)
+                    }
+                    DispatchQueue.main.async { [result] in
+                        guard self.generation == ticket else { return }
+                        self.finish(cmd, result)
+                    }
+                }
+                return
             }
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }

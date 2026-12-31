@@ -309,7 +309,10 @@ class WireSink(Executor):
             # The brain refuses these first; this holds even if a caller skips it.
             return ExecResult(cmd, error="guide_mode: Guide never acts")
         if cmd.verb == "say":
-            await s.emit("say", text=cmd.args["text"])
+            if voice_result.current.get():
+                await s.emit("say", text="Please check the task on screen.")
+            else:
+                await s.emit("say", text=cmd.args["text"])
         if cmd.verb == "task":
             await s.publish_tasks()
         if s.local:
@@ -397,9 +400,16 @@ class WireSink(Executor):
             if feedback and feedback.kind == "screen":
                 feedback.failure("instant")
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
-        if getattr(self, "local_control", None):
-            observed = reply.get("observed") or {}
-            self.verified_control = observed.get("verified") == "true"
+        observed = reply.get("observed") or {}
+        self.control_report = ""
+        if control or item.get("window_action") in ("volumeup", "volumedown"):
+            intent = control or getattr(self, "voice_intent", None)
+            if intent:
+                self.control_report = voice_result.control_report(intent, observed, s.mode)
+        elif cmd.verb == "type" and not item.get("browser_bundle") and observed.get("text_matched") == "true":
+            self.control_report = "I verified the text in the focused field."
+        if control:
+            self.verified_control = bool(self.control_report)
             self.window_ref = observed.get("window_ref") if self.verified_control else None
         if cmd.verb in MUTATING:
             acked = s.clock.now()
@@ -427,6 +437,9 @@ class WireSink(Executor):
         observed = reply.get("observed")
         if cmd.verb == "open" and s.mode in ("drive", "background"):
             self.acknowledged_open = cmd.args["text"]
+            if (s.mode == "drive" and isinstance(observed, dict) and observed.get("open") == "url"
+                    and observed.get("web_visible") == "true"):
+                self.visible_web_url = cmd.args["text"]
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
             display = observed.get("opened_app")
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:

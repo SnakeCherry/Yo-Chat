@@ -31,6 +31,8 @@ With microphone permission, Hands-free starts once at launch when local speech i
 
 ## Voice commands
 
+See [what Yo Chat can verify and what still needs work](ACTION_VERIFICATION.md).
+
 | Say | What to expect |
 | --- | --- |
 | “Open Notes” | Opens the built-in Notes app. |

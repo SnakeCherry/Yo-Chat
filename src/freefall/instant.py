@@ -180,7 +180,9 @@ class Intent:
 
     @property
     def web_request(self):
-        return self.kind == "search" or (self.kind == "open" and self.text.startswith(("https://", "http://")))
+        return self.kind == "search" or (
+            self.kind in ("open", "youtube") and not self.operation and self.text.startswith(("https://", "http://"))
+        )
 
 
 def _quoted(s: str) -> str | None:

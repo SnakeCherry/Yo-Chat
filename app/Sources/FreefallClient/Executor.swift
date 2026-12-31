@@ -492,6 +492,31 @@ public final class Executor {
     }
 
     /// Testable seam for `axType`: wraps the AX attributes of one focused text field.
+    static func expectedInsertion(_ text: String, in value: String, at range: NSRange) -> String? {
+        let original = value as NSString
+        guard !text.isEmpty, original.length <= 65536, range.location >= 0,
+              range.location <= original.length, range.length >= 0,
+              range.length <= original.length - range.location,
+              String.Index(utf16Offset: range.location, in: value).samePosition(in: value) != nil,
+              String.Index(utf16Offset: NSMaxRange(range), in: value).samePosition(in: value) != nil else { return nil }
+        let expected = original.replacingCharacters(in: range, with: text)
+        return expected != value ? expected : nil
+    }
+
+    static func insertionCheck(_ text: String) -> (() -> Bool)? {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              let node = AXNode.application(pid: pid).focused, node.pid == pid,
+              node.isText, node.enabled, !node.isSecure,
+              let range = AXTextField(node).readRange(), let value = node.value,
+              let expected = expectedInsertion(text, in: value, at: range) else { return nil }
+        return {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                  let current = AXNode.application(pid: pid).focused, current.pid == pid,
+                  CFEqual(current.element, node.element), current.isText, !current.isSecure else { return false }
+            return current.value == expected
+        }
+    }
+
     struct AXTextField {
         var isSecure: Bool
         var readValue: () -> String?
@@ -693,6 +718,7 @@ public final class Executor {
         var bytes = UInt32(MemoryLayout<AudioDeviceID>.size)
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &bytes, &device) == noErr,
               device != kAudioObjectUnknown else { return failed }
+        var defaultAddress = address
         address.mSelector = kAudioHardwareServiceDeviceProperty_VirtualMainVolume
         address.mScope = kAudioDevicePropertyScopeOutput
         var value: Float32 = 0
@@ -700,7 +726,16 @@ public final class Executor {
         guard AudioObjectGetPropertyData(device, &address, 0, nil, &bytes, &value) == noErr, value.isFinite else { return failed }
         value = level ?? (small ? min(1, max(0, value + (up ? 0.025 : -0.025))) : Self.volumeStep(value, up: up))
         guard active(), AudioObjectSetPropertyData(device, &address, 0, nil, bytes, &value) == noErr else { return failed }
-        return ExecOutcome(ok: true, via: "core-audio", postedAt: clock.now())
+        var result = ExecOutcome(ok: true, via: "core-audio", postedAt: clock.now())
+        var current = AudioDeviceID(kAudioObjectUnknown)
+        var actual: Float32 = 0
+        if active(), AudioObjectGetPropertyData(device, &address, 0, nil, &bytes, &actual) == noErr,
+           abs(actual - value) < 0.005,
+           AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &defaultAddress, 0, nil, &bytes, &current) == noErr,
+           current == device {
+            result.observed = ["verified": "true", "volume_percent": String(Int((actual * 100).rounded()))]
+        }
+        return result
     }
 
     typealias WindowReference = (app: NSRunningApplication, window: AXNode, until: Double)

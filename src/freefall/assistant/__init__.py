@@ -133,7 +133,7 @@ class Router:
             return None
         for name, url in self.websites.items():
             if intent.text == url:
-                return name.title()
+                return "YouTube" if name == "youtube" else name.title()
         for name, path in self.folders.items():
             if intent.text == path:
                 return name.title() + " folder"
@@ -690,6 +690,8 @@ def load(root):
         ):
             raise ValueError("Use a unique song title and a plain audio filename")
         tracks[key] = str(Path(folders["music"]).expanduser() / filename)
+    websites = {norm(k): v for k, v in sites.items()}
+    youtube = websites.get("youtube", "https://www.youtube.com/")
     return Router(
         settings,
         prefixes,
@@ -698,13 +700,15 @@ def load(root):
         {norm(k): v for k, v in folders.items()},
         # Supply defaults to existing installs without rewriting personal aliases.
         {
+            "youtube": youtube,
+            "you tube": youtube,
             "github": "https://github.com/",
             "git hub": "https://github.com/",
             "reels": "https://www.instagram.com/reels/",
             "tiktok": "https://www.tiktok.com/",
             "tik tok": "https://www.tiktok.com/",
             "tick tock": "https://www.tiktok.com/",
-            **{norm(k): v for k, v in sites.items()},
+            **websites,
         },
         tracks,
         scan,
