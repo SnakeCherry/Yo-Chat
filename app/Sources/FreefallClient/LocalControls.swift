@@ -268,8 +268,9 @@ extension Executor {
         return
       }
       verify = {
-        app.isTerminated
-          || w.role.isEmpty && !ax.allWindows.contains { CFEqual($0.element, w.element) }
+        if app.isTerminated { return true }
+        guard w.role.isEmpty, let windows = ax.attr(kAXWindowsAttribute) as? [AXUIElement] else { return false }
+        return !windows.contains { CFEqual($0, w.element) }
       }
     case "hide":
       guard app.isHidden || app.hide() else {

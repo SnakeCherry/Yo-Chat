@@ -7,6 +7,14 @@ import Testing
 /// Instant commands and pointer tolerance on the client. Offline: nothing is
 /// opened, posted or captured (`performOpen` is replaced).
 @Suite struct InstantClientTests {
+    @Test func insertionRequiresAnObservableChange() {
+        let range = NSRange(location: 2, length: 1)
+        #expect(Executor.expectedInsertion("a", in: "🌙b", at: range) == "🌙a")
+        #expect(Executor.expectedInsertion("b", in: "🌙b", at: range) == nil)
+        #expect(Executor.expectedInsertion("a", in: "", at: range) == nil)
+        #expect(Executor.expectedInsertion("a", in: "🌙", at: NSRange(location: 1, length: 0)) == nil)
+    }
+
     @Test func visibleWebDestinationRequiresTheRequestedPage() throws {
         let youtube = try #require(URL(string: "https://www.youtube.com/"))
         #expect(ClientSession.sameWebDestination(youtube, URL(string: "https://www.youtube.com")!))

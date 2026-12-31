@@ -112,6 +112,7 @@ extension Executor {
     var activation = PlayerActivation()
     var pausedSince: Double?
     var baseline: Double?
+    var expectedSeek: Double?
 
     var selected = false
     var lastURL: URL?
@@ -186,9 +187,13 @@ extension Executor {
             let duration = (slider.attr(kAXMaxValueAttribute) as? NSNumber)?.doubleValue,
             duration > 0, slider.isSettable(kAXValueAttribute), valid()
           else { return fail }
+          if let expectedSeek {
+            return abs(position - expectedSeek) < 0.75 ? self.verified("youtube-seek") : nil
+          }
           let time = offset == 0 ? 0 : min(duration, max(0, position + Double(offset)))
           guard slider.set(kAXValueAttribute, NSNumber(value: time)) else { return fail }
-          return ExecOutcome(ok: true, via: "youtube-seek", postedAt: self.clock.now())
+          expectedSeek = time
+          return nil
         case "pause":
           desired = play
           trigger = pause

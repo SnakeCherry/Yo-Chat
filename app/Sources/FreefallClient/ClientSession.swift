@@ -1479,7 +1479,7 @@ public final class ClientSession {
             return CGRect(x: area.minX, y: CGDisplayBounds(CGMainDisplayID()).height - area.maxY,
                           width: area.width, height: area.height)
         } : []
-        let verifyWeb = live?.provider == "local-voice" && config.mode == .drive
+        let verifyVoice = live?.provider == "local-voice" && config.mode == .drive
             && config.ownerToken != nil && !config.isPrivate && config.targetApp == nil
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
@@ -1516,9 +1516,27 @@ public final class ClientSession {
             } else if cmd.close_claude == true {
                 out = backend.closeClaude(command)
             } else {
-                out = backend.execute(command, mapping: mapping)
+                var check: (() -> Bool)?
+                if verifyVoice, case .type(let text) = command {
+                    check = Executor.insertionCheck(text)
+                }
+                guard self.generation == ticket else { return }
+                let result = backend.execute(command, mapping: mapping)
+                if result.ok, let check {
+                    self.axWork.asyncAfter(deadline: .now() + 0.12) { [result] in
+                        guard self.generation == ticket else { return }
+                        var checked = result
+                        if check() { checked.observed["text_matched"] = "true" }
+                        DispatchQueue.main.async { [checked] in
+                            guard self.generation == ticket else { return }
+                            self.finish(cmd, checked)
+                        }
+                    }
+                    return
+                }
+                out = result
             }
-            if verifyWeb, out.ok, out.observed["open"] == "url", case .open(let address) = command,
+            if verifyVoice, out.ok, out.observed["open"] == "url", case .open(let address) = command,
                let requested = URL(string: address) {
                 // Launch Services success only acknowledges dispatch. Poll on the
                 // AX queue so a slow browser cannot block the input queue or Stop.
