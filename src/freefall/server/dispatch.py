@@ -386,7 +386,9 @@ class WireSink(Executor):
         if not reply or reply.get("ok") is not True:
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
         if getattr(self, "local_control", None):
-            self.verified_control = (reply.get("observed") or {}).get("verified") == "true"
+            observed = reply.get("observed") or {}
+            self.verified_control = observed.get("verified") == "true"
+            self.window_ref = observed.get("window_ref") if self.verified_control else None
         if cmd.verb in MUTATING:
             acked = s.clock.now()
             s.acted.append((acked, cmd.verb, cmd.raw))

@@ -23,7 +23,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import assistant, draw, instant
-from ..assistant import voice_result
+from ..assistant import voice_memory, voice_result
 from ..assistant import context as desktop, control, download, login, mpvcontrol, ocr, photobooth, place, quick, rebuild, shadow100, shazam, wake
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
@@ -1013,6 +1013,8 @@ class Session:
                 self.memory = text.strip()
                 if not self.memory:  # Memory turned off or cleared: forget the earlier tasks too
                     self._history.clear()
+                    if self.live:
+                        self.live.voice_window = None
                     self.browser_history.actions.clear()
             case "answer.insert":
                 await self.insert_answer(d.get("text"))
@@ -1390,6 +1392,8 @@ class Session:
                     return
                 if re.fullmatch(r"(?:clear|forget) (?:the |our )?(?:recent )?(?:context|conversation)[.!?]*", text, re.I):
                     self.browser_history.actions.clear()
+                    if self.live:
+                        self.live.voice_window = None
                     self.last_adjustment = None
                     self._history.clear()
                     self.guide_history.clear()
@@ -1873,6 +1877,7 @@ class Session:
         self.current = t.id
         if feedback := voice_result.current.get():
             feedback.kind = intent.kind
+            feedback.preserves_window = intent.kind == "press" and intent.keys in (("volumeup",), ("volumedown",))
             if route and (router := assistant.current(self.cfg, self.platform)):
                 feedback.target = router.target(intent) or ""
         self.job = asyncio.create_task(self.run_instant(t, intent, decider, table, route))
@@ -2018,6 +2023,14 @@ class Session:
                         and b.timings
                         and b.timings[-1].dispatched_t,
                     )
+                feedback = voice_result.current.get()
+                if (feedback and feedback.agent is self.live and self.live is not None and status == "done"
+                        and self.mode in ("drive", "background") and b and intent.operation != "close"
+                        and intent.kind in ("open", "named_window")):
+                    ref = getattr(b.executor, "window_ref", None)
+                    if isinstance(ref, str) and re.fullmatch(r"voice-window-[a-fA-F0-9-]{36}", ref):
+                        name = feedback.window_name or (intent.text if intent.kind == "open" else "window")
+                        self.live.voice_window = voice_memory.Window(ref, name, time.monotonic() + 90)
                 if status == "done" and intent.kind == "sequence" and intent.text == assistant.DICTATION_HINT:
                     await self.assistant_notice(assistant.DICTATION_HINT)
                 elif status == "done" and intent.operation and self.mode in ("drive", "background"):
@@ -2080,7 +2093,8 @@ class Session:
                 return "stop"
             return "chat" if conversational(phrase) else wake.interpret(router, phrase, False)
 
-        first = classify_command(transcript)
+        requested = voice_memory.followup(router, transcript)
+        first = "command" if requested else classify_command(transcript)
         if first == "chat":
             return None
         indirect = first not in ("command", "stop")
@@ -2098,13 +2112,25 @@ class Session:
             return None
         action = classify_command(text) if text else "ignore"
         if action == "stop":
+            agent.voice_window = None
             await self.stop()
             return "Stopped."
         if self.pending_prompt() or self.confirm_key:
             return "Please answer the prompt in Yo Chat."
-        if action == "chat":
+        followup = voice_memory.followup(router, text) if text else None
+        if requested or followup:
+            if not requested or not followup or requested.operation != followup.operation:
+                return "Which window do you mean, and what should I do with it?"
+            window = getattr(agent, "voice_window", None)
+            if not window or window.expires <= time.monotonic():
+                agent.voice_window = None
+                return "Which app window do you mean?"
+            if (self.mode not in ("drive", "background") or self.target_app or self.local
+                    or self.private_capture or "assistant.localControls" not in self.capabilities):
+                return "Window control isn't available in this mode."
+        elif action == "chat":
             return None
-        if indirect or action != "command":
+        elif indirect or action != "command":
             # Never execute the classifier's prediction or the server text.
             # Recheck the local recording before using the usual action path.
             verified = await router.classify(router.strip(text)) if text else None
@@ -2118,11 +2144,21 @@ class Session:
         self.request_pointer = None
         await self.emit("assistant.caption", heard=wake.caption_text(text))
         feedback = voice_result.VoiceResult()
+        feedback.agent = agent
+        previous_window = getattr(agent, "voice_window", None)
+        agent.voice_window = None
         token = voice_result.current.set(feedback)
         try:
             previous = getattr(self, "job", None)
             side_jobs = set(getattr(self, "side_jobs", ()))
-            await self.start(text, user=True)
+            if followup:
+                self.idle()
+                self.validate_mode(self.mode)
+                feedback.window_name = window.name
+                # Never fall through to a generic close or a planner on a miss.
+                self.start_instant(text, replace(followup, text=window.reference), user=True, route="Native")
+            else:
+                await self.start(text, user=True)
             job = getattr(self, "job", None)
             if job is not None and job is not previous and not job.done() and not self.pending_prompt():
                 # Waiting for a voice reply must never cancel the underlying Mac task.
@@ -2130,6 +2166,9 @@ class Session:
             elif not feedback.changed.is_set() and set(getattr(self, "side_jobs", ())) - side_jobs:
                 with suppress(TimeoutError):
                     await asyncio.wait_for(feedback.changed.wait(), timeout=1.5)
+            if (previous_window and feedback.preserves_window and not feedback.error
+                    and self.live is agent and not agent.closed):
+                agent.voice_window = previous_window
             if self.pending_prompt():
                 return {"outcome": "waiting for the user to confirm on screen"}
             return feedback.facts(self.mode)

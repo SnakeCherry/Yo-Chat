@@ -292,6 +292,7 @@ class LiveAgent:
         self.agent_text = ""
         self.user_text = ""
         self.closed = False
+        self.voice_window = None
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:

@@ -6,6 +6,9 @@ from contextvars import ContextVar
 
 class VoiceResult:
     def __init__(self):
+        self.agent = None
+        self.window_name = ""
+        self.preserves_window = False
         self.changed = asyncio.Event()
         self.message = ""
         self.target = ""
@@ -26,7 +29,7 @@ class VoiceResult:
         if self.error:
             return {"outcome": "failed", "reason": self.error, "details": "on screen"}
         if self.message:
-            return {"result": self.message}
+            return {"result": self.message, **({"window": self.window_name} if self.window_name else {})}
         if mode in ("dry-run", "guide"):
             return {"outcome": "preview only" if mode == "dry-run" else "guidance only",
                     "action": self.kind, "target": self.target}

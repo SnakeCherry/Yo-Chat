@@ -614,6 +614,7 @@ public final class ClientSession {
     }
 
     public func stopLive() {
+        executor.forgetVoiceWindow()
         playbackGate.finish()
         send(EventType.liveStop, [String: String]())
         voice.flush()
@@ -994,7 +995,7 @@ public final class ClientSession {
         case EventType.liveState:
             if let l = try? env.payload(LiveState.self) {
                 live = l.on ? l : nil
-                if !l.on { playbackGate.finish(); voice.flush() }
+                if !l.on { executor.forgetVoiceWindow(); playbackGate.finish(); voice.flush() }
                 overlay?.model.set(state: l.on && config.sendsMicrophone ? .listening : .idle)
                 if let e = l.error { overlay?.model.showError(e) }
                 events.liveState(l)

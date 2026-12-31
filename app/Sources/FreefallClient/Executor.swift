@@ -706,9 +706,32 @@ public final class Executor {
     typealias WindowReference = (app: NSRunningApplication, window: AXNode, until: Double)
     private let recentLock = NSLock()
     private var lastReference: WindowReference?
-    var recentControl: WindowReference? {
-        get { recentLock.withLock { lastReference } }
-        set { recentLock.withLock { lastReference = newValue } }
+    private var voiceReference: (id: String, value: WindowReference)?
+
+    func forgetVoiceWindow() {
+        recentLock.withLock { voiceReference = nil }
+    }
+
+    func rememberWindow(_ app: NSRunningApplication, _ window: AXNode?) -> String? {
+        recentLock.withLock {
+            lastReference = nil
+            voiceReference = nil
+            guard let window, window.role == "AXWindow", window.subrole != "AXDialog",
+                  window.pid == app.processIdentifier else { return nil }
+            let now = clock.now()
+            lastReference = (app, window, now + 15)
+            let id = "voice-window-" + UUID().uuidString
+            voiceReference = (id, (app, window, now + 90))
+            return id
+        }
+    }
+
+    func rememberedWindow(_ id: String) -> WindowReference? {
+        recentLock.withLock {
+            let reference = id == "recent" ? lastReference : (voiceReference?.id == id ? voiceReference?.value : nil)
+            guard let reference, reference.until > clock.now(), !reference.app.isTerminated else { return nil }
+            return reference
+        }
     }
     static func windowApp(_ action: String) -> NSRunningApplication? {
         if action == "kitty" { return Apps.find("net.kovidgoyal.kitty") }
