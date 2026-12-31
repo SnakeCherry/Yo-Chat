@@ -335,12 +335,13 @@ class Picks:
             return True
         if self.s.stopping or self.s.guard_tripped():
             return True
-        await click(near[0]["x"], near[0]["y"])
+        if not await click_once(self.s, phrase, near[0], place.get("pin")):
+            return True
         await self.s.assistant_notice(f"Click sent to “{phrase}” number {n}")
         return True
 
 
-async def browser_links(s, phrase):
+async def browser_links(s, phrase, pins=None):
     # Only query from a speech task. Typed requests can own the socket receive loop.
     if ("ax.query" not in getattr(s, "capabilities", ())
             or not (voice_result.current.get() or asyncio.current_task() is getattr(s, "transcription", None))
@@ -349,7 +350,12 @@ async def browser_links(s, phrase):
     want = norm(phrase)
     if not want:
         return []
-    nodes = await s.ax_query()
+    snapshot = {}
+    if pins is not None and hasattr(s, "ax_snapshot") and voice_result.current.get():
+        snapshot = await s.ax_snapshot() or {}
+        nodes = snapshot.get("elements")
+    else:
+        nodes = await s.ax_query()
     frame = s.ring.newest()
     if not frame or s.ax_frame != [frame.width, frame.height]:
         return []
@@ -362,7 +368,10 @@ async def browser_links(s, phrase):
             continue
         x, y, w, h = (node.get(k) for k in ("x", "y", "w", "h"))
         if all(isinstance(v, (int, float)) for v in (x, y, w, h)) and w > 0 and h > 0:
-            links.append((x, y, x + w, y + h))
+            rect = (x, y, x + w, y + h)
+            links.append(rect)
+            if pins is not None and snapshot.get("window_token") and snapshot.get("page_token"):
+                pins[rect] = (snapshot["window_token"], snapshot["page_token"], node.get("link_token"), name)
     return links
 
 
@@ -372,14 +381,41 @@ def inside_link(s, place, links):
                          for x, y, right, bottom in links)
 
 
+async def click_once(s, phrase, place, pin):
+    feedback = voice_result.current.get()
+    if pin:
+        pins = {}
+        links = await browser_links(s, phrase, pins)
+        matches = [rect for rect in links if inside_link(s, place, [rect])]
+        if len(matches) != 1 or pins.get(matches[0]) != pin:
+            await s.assistant_notice("The link changed. Please choose it again.")
+            return False
+    if s.stopping or s.guard_tripped():
+        return False
+    await click(place["x"], place["y"])
+    if feedback and pin and pin[2] and pin[2] != pin[1]:
+        for _ in range(5):
+            await asyncio.sleep(0.18)
+            if s.stopping or s.guard_tripped():
+                break
+            snapshot = await s.ax_snapshot() or {}
+            if snapshot.get("window_token") != pin[0]:
+                break
+            if snapshot.get("page_ready") is True and snapshot.get("page_token") == pin[2]:
+                feedback.report = "The selected link's destination is visible."
+                break
+    return True
+
+
 async def handle(s, text):
     """True when the request was handled here, False to carry on to the screen model."""
     if not (phrase := safe_phrase(text)):
         return False
     front = getattr(s, "state", {}).get("frontmost_bundle")
     links = []
+    pins = {}
     with suppress(TimeoutError, ValueError):
-        links = await browser_links(s, phrase)
+        links = await browser_links(s, phrase, pins)
     try:
         started = time.monotonic()
         data = await asyncio.to_thread(read_screen)
@@ -409,6 +445,13 @@ async def handle(s, text):
         if not found or (len(links) > 1 and len(found) == 1):
             await s.assistant_notice("I couldn't identify one visible link. Say more of the title.")
             return True
+    if pins:
+        for place in found:
+            choices = [rect for rect in links if inside_link(s, place, [rect])]
+            if len(choices) != 1 or choices[0] not in pins:
+                await s.assistant_notice("I couldn't identify one visible link. Say more of the title.")
+                return True
+            place["pin"] = pins[choices[0]]
     decision = decision_for(phrase, found)
     if not decision:
         if context.browser(front) and re.match(r"^(?:please )?click\b", text, re.I) and (
@@ -420,9 +463,12 @@ async def handle(s, text):
         return True
     if decision[0] == "choose":
         _, phrase, found = decision
+        if feedback := voice_result.current.get():
+            feedback.report = "Which match do you mean? Say the number or more of the title."
         if not await s.picks.offer(phrase, found):
             await s.assistant_notice(f"“{phrase}” appears {len(found)} times on screen. Say more of the name.")
         return True
-    await click(decision[1], decision[2])
+    if not await click_once(s, phrase, found[0], found[0].get("pin")):
+        return True
     await s.assistant_notice("Click sent to “" + phrase + "”")
     return True

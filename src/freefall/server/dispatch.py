@@ -408,6 +408,8 @@ class WireSink(Executor):
                 self.control_report = voice_result.control_report(intent, observed, s.mode)
         elif cmd.verb == "type" and not item.get("browser_bundle") and observed.get("text_matched") == "true":
             self.control_report = "I verified the text in the focused field."
+        elif s.mode == "drive" and (item.get("edit_bundle") or item.get("browser_bundle") or cmd.verb == "scroll"):
+            self.control_report = voice_result.change_report(cmd, observed)
         if control:
             self.verified_control = bool(self.control_report)
             self.window_ref = observed.get("window_ref") if self.verified_control else None

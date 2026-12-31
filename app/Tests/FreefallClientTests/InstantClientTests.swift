@@ -7,6 +7,16 @@ import Testing
 /// Instant commands and pointer tolerance on the client. Offline: nothing is
 /// opened, posted or captured (`performOpen` is replaced).
 @Suite struct InstantClientTests {
+    @Test func readinessRequiresLoadedDocument() {
+        for title in ["", "Server Not Found", "This site can’t be reached", "Offline", "Privacy error"] {
+            #expect(!VoiceObservation.ready(title: title, busy: false, populated: true))
+        }
+        #expect(!VoiceObservation.ready(title: "YouTube", busy: true, populated: true))
+        #expect(!VoiceObservation.ready(title: "YouTube", busy: nil, populated: true))
+        #expect(!VoiceObservation.ready(title: "YouTube", busy: false, populated: false))
+        #expect(VoiceObservation.ready(title: "YouTube", busy: false, populated: true))
+    }
+
     @Test func insertionRequiresAnObservableChange() {
         let range = NSRange(location: 2, length: 1)
         #expect(Executor.expectedInsertion("a", in: "🌙b", at: range) == "🌙a")

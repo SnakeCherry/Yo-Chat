@@ -147,11 +147,23 @@ async def player_events(session, channel, playlist):
                     await writer.drain()
             writer.write(b'{"command":["observe_property",1,"path"]}\n')
             await writer.drain()
+        writer.write(b'{"command":["observe_property",2,"time-pos"]}\n')
+        await writer.drain()
+        previous = None
         while line := await reader.readline():
             event = json.loads(line)
+            if session.music_channel is not channel:
+                return
+            if event.get("event") == "property-change" and event.get("name") == "time-pos":
+                position = event.get("data")
+                if type(position) in (int, float) and previous is not None and position > previous:
+                    session.music_progress.set()
+                previous = position if type(position) in (int, float) else None
             if (session.music_channel is channel and event.get("event") == "property-change"
                     and event.get("name") == "path" and event.get("data") in playlist):
                 session.music_file = Path(event["data"])
+                previous = None
+                session.music_progress.clear()
     except (OSError, ValueError):
         pass
     finally:

@@ -1333,6 +1333,7 @@ class Session:
             return False
         finally:
             child.close()
+        self.music_progress = asyncio.Event()
         self.music_channel = channel
         self.music_file = file
         self.shuffling = bool(playlist)
@@ -1444,13 +1445,27 @@ class Session:
                         and not self.guard_tripped() and not self.frames_held
                         and (match := re.fullmatch(r"(pause|resume|play)(?: (?:the )?(?:music|song|playback|it))?[.!?]*", text, re.I))):
                     self.music_paused = match[1].lower() == "pause"
+                    process = self.music_process
+                    if hasattr(self, "music_progress"):
+                        self.music_progress.clear()
                     try:
                         self.music_process.send_signal(signal.SIGSTOP if self.music_paused else signal.SIGCONT)
                     except ProcessLookupError:
                         self.stop_music()
                         await self.assistant_notice("Track finished")
                         return
-                    await self.assistant_notice("Music paused" if self.music_paused else "Music resumed")
+                    if feedback := voice_result.current.get():
+                        if self.music_paused:
+                            if await asyncio.to_thread(mpvcontrol.is_stopped, process.pid) and self.music_process is process:
+                                feedback.report = "The music player is paused."
+                        else:
+                            with suppress(TimeoutError):
+                                await asyncio.wait_for(self.music_progress.wait(), 1.5)
+                                if self.music_process is process:
+                                    feedback.report = "Music playback is advancing."
+                        await self.assistant_notice(feedback.report or "Music control unconfirmed.")
+                    else:
+                        await self.assistant_notice("Music paused" if self.music_paused else "Music resumed")
                     return
                 if (not (self.music_process and self.music_process.poll() is None)
                         and (mode or self.mode) in ("drive", "background") and not self.target_app
@@ -1458,7 +1473,7 @@ class Session:
                     outcome = await asyncio.to_thread(mpvcontrol.apply, mpv[1])
                     if outcome:
                         router.record("Native", action="mpv_" + outcome.replace(" ", "_"))
-                        await self.assistant_notice("Music " + outcome)
+                        await self.assistant_notice("Music control requested." if voice_result.current.get() else "Music " + outcome)
                         return
                 pending = self.youtube_until > time.monotonic()
                 self.youtube_until = 0.0
@@ -2093,6 +2108,12 @@ class Session:
                 elif feedback and status == "done" and self.mode in ("drive", "background"):
                     if b and not intent.steps and len(b.timings) == 1:
                         feedback.report = getattr(b.executor, "control_report", "")
+                    if intent.kind == "song" and self.music_file == Path(intent.text):
+                        progress = self.music_progress
+                        with suppress(TimeoutError):
+                            await asyncio.wait_for(progress.wait(), 1.6)
+                            if self.music_file == Path(intent.text) and progress is self.music_progress:
+                                feedback.report = "Music playback is advancing."
                     await self.assistant_notice(feedback.facts(self.mode) if not feedback.error else "Result unconfirmed.")
                 elif status == "done" and intent.kind == "sequence" and intent.text == assistant.DICTATION_HINT:
                     await self.assistant_notice(assistant.DICTATION_HINT)
@@ -2290,6 +2311,7 @@ class Session:
         token = voice_result.current.set(feedback)
         try:
             previous = getattr(self, "job", None)
+            old_download = getattr(self, "download_job", None)
             side_jobs = set(getattr(self, "side_jobs", ()))
             if followup:
                 self.idle()
@@ -2319,6 +2341,8 @@ class Session:
             if feedback.turn is not None and not feedback.error:
                 if job is not None and job is not previous and not job.done():
                     return feedback, job
+                if (download_task := getattr(self, "download_job", None)) and download_task is not old_download:
+                    return feedback, download_task
                 pending = set(getattr(self, "side_jobs", ())) - side_jobs
                 if len(pending) == 1:
                     return feedback, pending.pop()

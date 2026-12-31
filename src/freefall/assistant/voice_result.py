@@ -126,3 +126,20 @@ def control_report(intent, observed, mode):
         if isinstance(percent, str) and percent.isascii() and percent.isdigit() and len(percent) <= 3 and int(percent) <= 100:
             return f"Output volume is at {percent} percent."
     return ""
+
+
+def change_report(cmd, observed):
+    """Describe only the measured change, never infer an edit's contents."""
+    key = "+".join(cmd.args.get("keys", [])) if cmd.verb == "press" else cmd.verb
+    for change, commands, message in (
+        ("field_changed", ("cmd+v", "cmd+z", "cmd+shift+z"), "The focused field changed."),
+        ("clipboard_changed", ("cmd+c",), "The clipboard changed with the same text selected."),
+        ("selected_all", ("cmd+a",), "All text in the field is selected."),
+        ("scroll_changed", ("scroll", "home", "end", "pageup", "pagedown"), "The scroll position changed in that direction."),
+        ("address_changed", ("cmd+[", "cmd+]"), "The address changed in the same tab."),
+        ("tab_changed", ("cmd+t", "cmd+shift+t", "control+tab", "control+shift+tab"), "A different tab is selected."),
+        ("progress", ("space",), "The player's position is advancing."),
+    ):
+        if key in commands and observed.get("change") == change:
+            return message
+    return ""
