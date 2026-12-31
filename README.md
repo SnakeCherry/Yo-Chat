@@ -70,10 +70,10 @@ Yo Chat is a fork of [Freefall](https://github.com/walidboulanouar/freefall) by 
 
 ## Local voice-to-voice
 
-After installing Yo Chat from this branch, run `./scripts/local-voice` from the checkout and leave the terminal open. This launches [Hugging Face speech-to-speech](https://github.com/huggingface/speech-to-speech) on `127.0.0.1:18766`. The first launch downloads dependencies and several GB of model weights. Wait for the server to finish loading.
-
 1. Connect Yo Chat to its bundled local brain. Use headphones to avoid feeding replies back into the microphone.
-2. In the menu bar, turn on **Voice-to-voice · on this Mac**. This turns off Hands-free. Speak normally and pause for a spoken reply. The microphone stays open between turns.
-3. Switch it off to end the conversation. Press Control-C in the server terminal to unload the models. Turn Hands-free back on separately if desired.
+2. In the menu bar, turn on **Voice-to-voice · on this Mac**. This turns off Hands-free and starts [Hugging Face speech-to-speech](https://github.com/huggingface/speech-to-speech) on `127.0.0.1:18766` if needed. The first launch downloads dependencies and several GB of model weights. Wait for **Ready**. The microphone stays closed during startup.
+3. Speak normally and pause for a spoken reply. The menu shows **Hearing you**, **Thinking…**, then **Speaking**. Wait for **Ready** before speaking again. Yo Chat sends silence during playback to prevent speaker feedback. Switch off to end the conversation. Turn Hands-free back on separately if desired.
 
-This mode plays the server's voice even when ordinary spoken replies are disabled. The speech server receives microphone audio only. It cannot see the screen or run Mac commands. Use the default local models and only run a trusted server on that port.
+Yo Chat keeps the server warm until you quit the app. Turning off the toggle during startup cancels listening and allows model downloads to finish. For startup problems check `local/logs/voice-startup.log`. You can also run `./scripts/local-voice` manually. Yo Chat reuses a running server and leaves it running when you quit.
+
+This mode plays the server's voice even when ordinary spoken replies are disabled. For commands such as “Open Blackboard”, the bundled assistant checks the original microphone audio with local speech recognition and submits the command through the usual action and confirmation checks. Choose Drive to act or Dry Run to preview. Answer confirmation prompts in the app. The speech server receives no screen frames or Mac control tools. Use the default local models and only run a trusted server on that port.

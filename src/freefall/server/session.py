@@ -23,6 +23,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import assistant, draw, instant
+from ..assistant import voice_result
 from ..assistant import context as desktop, control, download, login, mpvcontrol, ocr, photobooth, place, quick, rebuild, shadow100, shazam, wake
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
@@ -381,6 +382,8 @@ class Session:
             self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
 
     async def emit(self, kind, **data):
+        if kind == "error" and (feedback := voice_result.current.get()):
+            feedback.failure(data.get("code"))
         if self.ws is not None:
             await self.ws.send(
                 json.dumps(
@@ -407,6 +410,8 @@ class Session:
         await self.emit("computer.label.updated", label="Working", detail=detail[:28], **shadow100.label_fields())
 
     async def assistant_notice(self, text):
+        if feedback := voice_result.current.get():
+            feedback.record(text)
         # The client's transient caption bubble does not invoke speech synthesis
         # or replace the confirmation pill.
         await self.emit("live.transcript", role="agent", text=text, final=True)
@@ -1787,6 +1792,8 @@ class Session:
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
             if result.status in ("done", "asked"):
+                if (feedback := voice_result.current.get()) and b.said:
+                    feedback.record(b.said[-1])
                 self.tasks.note(result.summary or result.status, t.id)
                 if getattr(b, "recording", None) is not None:
                     candidate = b.recording.candidate(result.status)
@@ -1864,6 +1871,10 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
         self.stopped.discard(t.id)
         self.current = t.id
+        if feedback := voice_result.current.get():
+            feedback.kind = intent.kind
+            if route and (router := assistant.current(self.cfg, self.platform)):
+                feedback.target = router.target(intent) or ""
         self.job = asyncio.create_task(self.run_instant(t, intent, decider, table, route))
         return self.describe(t)
 
@@ -2048,6 +2059,82 @@ class Session:
         if asked is not True:
             return False
         return self.owner or getattr(self.cfg, "drive_allowed", False) is True
+
+    async def local_voice_command(self, agent, transcript, pcm):
+        """Only an owner microphone command may enter the normal user action path."""
+        if not self.owner or self.live is not agent or self.guard_tripped():
+            return None
+        router = assistant.current(self.cfg, self.platform)
+        if not router:
+            return None
+        # Ordinary conversation stays with the voice model. For less literal
+        # requests the existing local classifier can select a registered app.
+        def conversational(phrase):
+            words = wake.reply_words(router.strip(phrase))
+            return words in router.vocab.answers or words in ("thanks", "thank you") or bool(
+                re.match(r"^(?:explain|help me understand|tell me about)\b", words)
+            )
+
+        def classify_command(phrase):
+            if is_stop(router.strip(phrase)):
+                return "stop"
+            return "chat" if conversational(phrase) else wake.interpret(router, phrase, False)
+
+        first = classify_command(transcript)
+        if first == "chat":
+            return None
+        indirect = first not in ("command", "stop")
+        if indirect:
+            suggested = await router.classify(router.strip(transcript))
+            if not suggested or suggested.kind != "open":
+                return None
+        if not voice_stays_local(self.cfg) or not pcm or not heard_speech(pcm, 24000):
+            return "I couldn't verify the command. Please use the talk keys."
+        # A loopback Realtime peer can supply arbitrary transcripts. Use only
+        # the app's own local recognizer to determine what to execute.
+        stt = make_stt(self.cfg.stt, self.cfg)
+        text = clean_transcript(await stt.transcribe(pcm, 24000))
+        if self.live is not agent or agent.closed or self.guard_tripped() or self.stopping:
+            return None
+        action = classify_command(text) if text else "ignore"
+        if action == "stop":
+            await self.stop()
+            return "Stopped."
+        if self.pending_prompt() or self.confirm_key:
+            return "Please answer the prompt in Yo Chat."
+        if action == "chat":
+            return None
+        if indirect or action != "command":
+            # Never execute the classifier's prediction or the server text.
+            # Recheck the local recording before using the usual action path.
+            verified = await router.classify(router.strip(text)) if text else None
+            if not verified or verified.kind != "open" or (indirect and verified != suggested):
+                return None if indirect else "I missed that. Could you say it again?"
+            if self.live is not agent or agent.closed or self.guard_tripped() or self.stopping or self.pending_prompt():
+                return None
+        if self.turn_busy():
+            return "A task is already running."
+        assistant.begin_request()
+        self.request_pointer = None
+        await self.emit("assistant.caption", heard=wake.caption_text(text))
+        feedback = voice_result.VoiceResult()
+        token = voice_result.current.set(feedback)
+        try:
+            previous = getattr(self, "job", None)
+            side_jobs = set(getattr(self, "side_jobs", ()))
+            await self.start(text, user=True)
+            job = getattr(self, "job", None)
+            if job is not None and job is not previous and not job.done() and not self.pending_prompt():
+                # Waiting for a voice reply must never cancel the underlying Mac task.
+                await asyncio.wait({job}, timeout=2.0)
+            elif not feedback.changed.is_set() and set(getattr(self, "side_jobs", ())) - side_jobs:
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(feedback.changed.wait(), timeout=1.5)
+            if self.pending_prompt():
+                return {"outcome": "waiting for the user to confirm on screen"}
+            return feedback.facts(self.mode)
+        finally:
+            voice_result.current.reset(token)
 
     async def live_start(self, provider=None, speak=False):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend

@@ -1731,3 +1731,74 @@ def test_local_dictation_after_open(router, monkeypatch, tmp_path):
             assert await s.job
 
     asyncio.run(asyncio.wait_for(go(), 5))
+
+
+def test_local_voice_routes_only_verified_owner_commands(router, monkeypatch):
+    from freefall.server import session
+
+    monkeypatch.setattr(assistant, "current", lambda *_: router)
+    recog = SimpleNamespace(transcribe=AsyncMock(return_value="Open Blackboard."))
+    monkeypatch.setattr(session, "make_stt", lambda *_: recog)
+    agent = SimpleNamespace(closed=False)
+    s = SimpleNamespace(
+        owner=True, live=agent, guard_tripped=lambda: False, platform="macos",
+        cfg=SimpleNamespace(stt="whisper-local"), stopping=False, confirm_key=None,
+        pending_prompt=lambda: None, turn_busy=lambda: False, start=AsyncMock(), emit=AsyncMock(), mode="dry-run",
+    )
+
+    def speak(text, pcm=b"\x40\x01" * 12000):
+        return asyncio.run(session.Session.local_voice_command(s, agent, text, pcm))
+
+    assert speak("What color is the sky?") is None
+    s.owner = False
+    assert speak("Open Blackboard.") is None
+    s.owner = True
+    assert "verify" in speak("Open Blackboard.", b"")
+    recog.transcribe.assert_not_awaited()
+    s.confirm_key = "pending"
+    assert "prompt" in speak("Open Blackboard.")
+    s.start.assert_not_awaited()
+    s.confirm_key = None
+    assert speak("Open Safari.")["outcome"] == "preview only"
+    s.start.assert_awaited_once_with("Open Blackboard.", user=True)
+
+
+def test_voice_conversation_and_scoped_feedback(router, monkeypatch):
+    from freefall.assistant import voice_result
+    from freefall.server import session
+
+    monkeypatch.setattr(assistant, "current", lambda *_: router)
+    phrase = "I'd like Safari on screen."
+    recog = SimpleNamespace(transcribe=AsyncMock(return_value=phrase))
+    monkeypatch.setattr(session, "make_stt", lambda *_: recog)
+    router.classify = AsyncMock(return_value=instant.Intent("open", text="Safari"))
+    agent = SimpleNamespace(closed=False)
+    s = SimpleNamespace(
+        owner=True, live=agent, guard_tripped=lambda: False, platform="macos",
+        cfg=SimpleNamespace(stt="whisper-local"), stopping=False, confirm_key=None,
+        pending_prompt=lambda: None, turn_busy=lambda: False, emit=AsyncMock(), mode="drive", job=None,
+    )
+
+    async def finish():
+        await asyncio.sleep(0)
+        await session.Session.assistant_notice(s, "Opened Safari")
+
+    async def start(text, user):
+        assert user and text == phrase
+        s.job = asyncio.create_task(finish())
+
+    s.start = start
+
+    async def exercise():
+        async def speak(text):
+            return await session.Session.local_voice_command(s, agent, text, b"\x40\x01" * 12000)
+
+        assert await speak("Explain gravity.") is None
+        assert await speak("Thanks!") is None
+        recog.transcribe.assert_not_awaited()
+        assert await speak(phrase) == {"result": "Opened Safari"}
+        assert voice_result.current.get() is None
+        router.classify = AsyncMock(side_effect=[instant.Intent("open", text="Safari"), None])
+        assert await speak(phrase) is None
+
+    asyncio.run(exercise())

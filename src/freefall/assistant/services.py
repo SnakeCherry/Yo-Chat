@@ -40,7 +40,8 @@ def commands():
             str(SPEECH_PORT),
             "--inference-path",
             "/v1/audio/transcriptions",
-            "--no-context",
+            "--max-context",
+            "0",
             "--language",
             "en",
             # Keep app names in the router. A list prompt can suppress
