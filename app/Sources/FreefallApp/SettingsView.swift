@@ -135,7 +135,7 @@ struct SettingsView: View {
             Stepper(value: $state.countdown, in: 1...10) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack { Text("Countdown"); Spacer(); Text("\(state.countdown) s").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2) }
-                    Text("How long a confirmation waits. If you don't choose Now, Freefall does not do it.").font(T.callout).foregroundStyle(P.ink2)
+                    Text("Spoken confirmations to close a named window allow 10 seconds. Unanswered requests are cancelled.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
             Toggle(isOn: $state.driveConsent) {

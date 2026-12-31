@@ -138,6 +138,7 @@ class WireGate(SafetyGate):
             fast_path=cfg.risk_fast_path,
         )
 
+        self.unconfirmed = False
         self.held = session.held
         self.line = session.typed_line
 
@@ -227,6 +228,7 @@ class WireGate(SafetyGate):
             countdown_s=60,
         )
         await s.label("Working")
+        self.unconfirmed = approved is not True
         return approved is True
 
     async def finalize(self, cmd, v):

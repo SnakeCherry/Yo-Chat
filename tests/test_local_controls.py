@@ -263,6 +263,9 @@ def test_live_yes_tracks_actual_close_result(router, monkeypatch, decision, veri
                         cmd_id=cmd["cmd_id"], at=1, ok=True, observed={"verified": str(verified).lower()}
                     )])
                 await s.job
+                if not decision:
+                    error = await until(ws, "error")
+                    assert "confirmation not received" in error["message"]
                 reply = await s.local_voice_command(agent, "Yes.", b"")
                 assert expected in reply
                 assert recognizer.transcribe.await_count == 1

@@ -1981,6 +1981,8 @@ class Session:
                         else "stopped"
                     )
                 )
+                if why == "blocked by the safety gate" and getattr(b.gate, "unconfirmed", False):
+                    why = "confirmation not received"
                 if why in ("video_ambiguous","window_ambiguous"):
                     status = "clarify"
                 failure_code = re.sub(r"[^a-z_]", "", why.split(":")[0].casefold())[:40] or "unknown"

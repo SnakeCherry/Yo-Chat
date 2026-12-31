@@ -1056,10 +1056,10 @@ public final class ClientSession {
         return CGPoint(x: g.x, y: g.y)
     }
 
-    /// The pill waits the shorter of the brain's countdown and Settings.
-    /// A missing or nonsense value falls back to the 10 s cap.
-    static func confirmWait(requested: Double, limit: Double) -> Double {
-        let cap = limit.isFinite && limit > 0 ? limit : 10
+    /// Spoken window closes need time for speech detection and local transcription.
+    /// Keep the pill and prompt-bound microphone on the same deadline.
+    static func confirmWait(requested: Double, limit: Double, spokenWindow: Bool = false) -> Double {
+        let cap = !spokenWindow && limit.isFinite && limit > 0 ? limit : 10
         let asked = requested.isFinite && requested > 0 ? requested : cap
         return min(asked, cap)
     }
@@ -1118,12 +1118,12 @@ public final class ClientSession {
             let voice = r.voice_answers == true && brainVerified && config.ownerToken != nil && !stopped
                 && (live == nil || (live?.provider == "local-voice" && canBorrowLiveMic()))
             let summary = r.summary + (voice ? " · Say yes or no" : "")
-            o.model.requestConfirm(id: r.confirm_id, summary: summary,
-                                   countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown),
-                                   voiceAnswers: voice)
+            let spokenWindow = voice && r.window_action?.hasPrefix("app:") == true
+            let wait = Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown, spokenWindow: spokenWindow)
+            o.model.requestConfirm(id: r.confirm_id, summary: summary, countdown: wait, voiceAnswers: voice)
             if voice {
                 send("assistant.promptShown", ["id": r.confirm_id])
-                onReplyWindow?(r.confirm_id, min(10, confirmCountdown, r.countdown_s))
+                onReplyWindow?(r.confirm_id, min(10, wait))
             }
         } else {
             let ok = config.autoConfirm ?? false
