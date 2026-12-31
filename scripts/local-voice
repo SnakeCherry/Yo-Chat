@@ -1,0 +1,4 @@
+#!/bin/sh
+# Keep the speech stack and its ML dependencies out of the brain's environment.
+set -eu
+exec uvx --python 3.11 --from 'speech-to-speech==1.1.0' speech-to-speech serve --host 127.0.0.1 --port 18766 "$@"
