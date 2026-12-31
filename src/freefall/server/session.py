@@ -2094,8 +2094,8 @@ class Session:
             return False
         return self.owner or getattr(self.cfg, "drive_allowed", False) is True
 
-    async def dictate_once(self, agent, recording):
-        """One local Whisper utterance, inserted as data even if it sounds like a command."""
+    async def dictate_continuously(self, agent, recording):
+        """Pauses segment local Whisper audio without returning the mic to conversation."""
         front = self.state.get("frontmost_bundle")
 
         def ready():
@@ -2105,19 +2105,41 @@ class Session:
                     and split_spec(self.cfg.stt)[0] == "whisper-local")
 
         try:
-            await self.assistant_notice("Dictating with Whisper. Speak now, then pause to insert.")
-            pcm = await asyncio.wait_for(recording, 45)
-            if not ready() or not heard_speech(pcm, 24000):
-                await self.assistant_notice("Dictation cancelled. Nothing was typed.")
-                return
-            async with asyncio.timeout(30):
-                text = clean_transcript(await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000))
-            if not text or not ready() or text.casefold().strip(" .!?") == "cancel dictation":
-                await self.assistant_notice("Dictation cancelled. Nothing was typed.")
-                return
-            job = await self.insert_answer(text, local_only=True)
-            if job:
-                await job
+            await self.assistant_notice("Dictating with Whisper. Say “stop transcribing” to finish.")
+            recognizer = make_stt(self.cfg.stt, self.cfg)
+            inserted = False
+            while True:
+                pcm = await recording.get()
+                if pcm is None:
+                    await self.assistant_notice("Whisper fell behind. Dictation stopped. Some words were missed.")
+                    return
+                if not ready():
+                    await self.assistant_notice("Dictation stopped because the active app or session changed.")
+                    return
+                if not heard_speech(pcm, 24000):
+                    continue
+                async with asyncio.timeout(30):
+                    text = clean_transcript(await recognizer.transcribe(pcm, 24000))
+                if not ready():
+                    await self.assistant_notice("Dictation stopped because the active app or session changed.")
+                    return
+                if text.casefold().strip(" .!?") == "cancel dictation":
+                    await self.assistant_notice("Dictation cancelled.")
+                    return
+                stop = re.search(r"(?<!\w)stop transcribing[.!?,]*$", text, re.I)
+                if stop:
+                    text = text[:stop.start()].rstrip(" ,")
+                if text:
+                    job = await self.insert_answer(text, local_only=True, separate=inserted)
+                    result = await job if job else None
+                    if not result or not result[-1].endswith(" (ok)"):
+                        return
+                    inserted = True
+                if stop:
+                    await self.assistant_notice("Dictation stopped.")
+                    return
+                if text:
+                    await self.assistant_notice("Still dictating. Say “stop transcribing” to finish.")
         except TimeoutError:
             await self.assistant_notice("Dictation timed out. Please try again.")
         except Exception:
@@ -2417,13 +2439,15 @@ class Session:
             finally:
                 await self.label("Listening")
 
-    async def insert_answer(self, text, *, local_only=False):
+    async def insert_answer(self, text, *, local_only=False, separate=False):
         """Type an answer Freefall gave into the focused field: one `type`
         line through the same path as MCP act (safety gate, current mode,
         client acknowledgement). Runs as the session job so Stop cancels it."""
         if not isinstance(text, str):
             raise ValueError("invalid answer")
         text = insert_text(text)
+        if separate and text:
+            text = " " + text
         if not text or len(text) > MAX_TYPE_CHARS:
             raise ValueError("invalid answer")
         self.idle()

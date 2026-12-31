@@ -95,14 +95,14 @@ class LocalVoice(OpenAIRealtimeBackend):
         self._mic.clear()
         self._utterance = b""
         self._dictation = (EnergyVAD(rate=24000, hangover_ms=1400, max_utterance_s=30,
-                                     noise_escape_ms=0), asyncio.get_running_loop().create_future())
+                                     noise_escape_ms=0), asyncio.Queue(maxsize=8))
 
     def start_dictation(self, session, agent):
         if self._dictation is None:
             self.prepare_dictation()
         _, recording = self._dictation
         self._dictating = True
-        task = asyncio.create_task(session.dictate_once(agent, recording))
+        task = asyncio.create_task(session.dictate_continuously(agent, recording))
         agent.tasks.add(task)
 
         def finished(done):
@@ -115,10 +115,11 @@ class LocalVoice(OpenAIRealtimeBackend):
     async def send_audio(self, pcm, rate):
         if self._dictation is not None:
             vad, recording = self._dictation
-            if rate == 24000 and not recording.done():
+            if rate == 24000 and not recording.full():
                 for event in vad.feed(pcm, emit_speech=False):
                     if event.kind == "end":
-                        recording.set_result(event.pcm)
+                        # Reserve the final slot for an explicit backlog error.
+                        recording.put_nowait(event.pcm if recording.qsize() < recording.maxsize - 1 else None)
             return
         # Keep only microphone data, never audio supplied by the model.
         if rate == self.audio_rate:
