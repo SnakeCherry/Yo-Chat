@@ -7,6 +7,18 @@ import Testing
 /// Instant commands and pointer tolerance on the client. Offline: nothing is
 /// opened, posted or captured (`performOpen` is replaced).
 @Suite struct InstantClientTests {
+    @Test func visibleWebDestinationRequiresTheRequestedPage() throws {
+        let youtube = try #require(URL(string: "https://www.youtube.com/"))
+        #expect(ClientSession.sameWebDestination(youtube, URL(string: "https://www.youtube.com")!))
+        for other in ["https://www.youtube.com.evil.example/", "https://www.youtube.com/watch?v=123",
+                      "http://www.youtube.com/", "https://www.youtube.com@other.example/", "about:blank"] {
+            #expect(!ClientSession.sameWebDestination(youtube, URL(string: other)!))
+        }
+        let search = URL(string: "https://www.google.com/search?q=lamps")!
+        #expect(ClientSession.sameWebDestination(search, search))
+        #expect(!ClientSession.sameWebDestination(search, URL(string: "https://www.google.com/search?q=chairs")!))
+    }
+
     final class Opens { var calls: [(OpenTarget, Bool)] = [] }
 
     func executor(_ mode: InputMode, target: String? = nil, opens: Opens) -> Executor {
