@@ -23,7 +23,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import assistant, draw, instant
-from ..assistant import voice_memory, voice_result
+from ..assistant import openwhispr, voice_memory, voice_result
 from ..assistant import context as desktop, control, download, login, mpvcontrol, ocr, photobooth, place, quick, rebuild, shadow100, shazam, wake
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
@@ -889,6 +889,10 @@ class Session:
                     await self.handsfree.disable()
                     if d.get("switchingToTalk") != "yes":
                         await self.choices.stop()
+            case "assistant.dictation.paused":
+                token = d.get("id")
+                if self.owner and isinstance(token, str) and token.startswith("dictation-"):
+                    self.resolve(token, True)
             case "assistant.promptShown":
                 key = d.get("id")
                 if key and key == self.pending_prompt() and self.voice_enabled():
@@ -2094,6 +2098,40 @@ class Session:
             return False
         return self.owner or getattr(self.cfg, "drive_allowed", False) is True
 
+    async def dictate_openwhispr(self, agent):
+        """Release the Mac microphone and watch only OpenWhispr's tray state."""
+        front = self.state.get("frontmost_bundle")
+        token = "dictation-" + uuid.uuid4().hex
+
+        def ready():
+            return (self.live is agent and not agent.closed and self.mode == "drive"
+                    and download.allowed(self) and not self.turn_busy() and not self.pending_prompt()
+                    and self.state.get("frontmost_bundle") == front)
+
+        try:
+            if not await self.request(token, "assistant.dictation", 4, id=token, action="pause"):
+                raise openwhispr.Unavailable("Yo Chat couldn't release the microphone. Reopen Yo Chat.")
+            path = openwhispr.application()
+            if not path:
+                raise openwhispr.Unavailable("OpenWhispr isn't installed.")
+            recorder = openwhispr.Recorder()
+            await recorder.start(path, ready)
+            await self.assistant_notice("Yo Chat paused. Use your OpenWhispr shortcut to finish.")
+            while self.live is agent and not agent.closed:
+                await asyncio.sleep(0.35)
+                item = await asyncio.to_thread(openwhispr.menu_item, recorder.pid)
+                if item and item[1] == openwhispr.START:
+                    break
+                if not item and not await asyncio.to_thread(openwhispr.running, recorder.pid):
+                    break
+        except openwhispr.Unavailable as exc:
+            await self.assistant_notice(str(exc))
+        except Exception:
+            await self.assistant_notice("I couldn't check OpenWhispr. Check its menu bar icon.")
+        finally:
+            if self.live is agent and not agent.closed:
+                await self.emit("assistant.dictation", id=token, action="resume")
+
     async def local_voice_command(self, agent, transcript, pcm):
         """Only an owner microphone command may enter the normal user action path."""
         if not self.owner or self.live is not agent or self.guard_tripped():
@@ -2153,6 +2191,13 @@ class Session:
             return "Stopped."
         if self.pending_prompt() or self.confirm_key:
             return "Please answer the prompt in Yo Chat."
+        if assistant.TRANSCRIBE.fullmatch(router.strip(text)):
+            if self.mode != "drive" or not download.allowed(self) or self.turn_busy():
+                return "Dictation needs an idle Drive session and a focused text field."
+            agent.backend.start_dictation(self, agent)
+            return {}
+        if assistant.TRANSCRIBE.fullmatch(router.strip(transcript)):
+            return "I couldn't verify the dictation request."
         followup = voice_memory.followup(router, text) if text else None
         if choice:
             if (picks.places is not offered or not picks.waiting or not download.allowed(self)

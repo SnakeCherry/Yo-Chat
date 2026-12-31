@@ -408,3 +408,26 @@ private func runOverlayErrorReset(_ state: AppState) {
     try prefs.save(to: file)
     #expect(throws: (any Error).self) { try AssistantPreferences.load(from: file) }
 }
+
+@MainActor @Test func openWhisprHandoffReleasesMicAndResumesOnlyMatchingSession() throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    let session = try #require(state.session)
+    state.wire(session)
+    state.prepareLocalConversation(session)
+    let ready = try JSONDecoder().decode(LiveState.self, from: Data(#"{"on":true,"provider":"local-voice"}"#.utf8))
+    session.events.liveState(ready)
+    #expect(mic.starts == 1)
+    let stops = mic.stops
+    #expect(session.dictationHandoff("first", true))
+    #expect(mic.stops == stops + 1)
+    #expect(!state.menuBarActivity.microphoneOpen && !session.speakLive)
+    #expect(!session.dictationHandoff("stale", false))
+    #expect(mic.starts == 1)
+    #expect(session.dictationHandoff("first", false))
+    #expect(mic.starts == 2 && state.menuBarActivity.microphoneOpen && session.speakLive)
+    #expect(session.dictationHandoff("second", true))
+    state.endLive(notify: false)
+    #expect(!session.dictationHandoff("second", false))
+    #expect(mic.starts == 2)
+}

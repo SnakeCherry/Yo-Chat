@@ -5,6 +5,7 @@ import json
 
 from websockets.asyncio.client import connect
 
+from ..assistant import TRANSCRIBE
 from .base import LiveEvent
 from .openai import OpenAIRealtimeBackend
 
@@ -60,6 +61,9 @@ class LocalVoice(OpenAIRealtimeBackend):
         self.name = self.vendor
         self._mic = bytearray()
         self._in_speech = False
+        self._mute_input = False
+        self._dictating = False
+        self._dictation_task = None
         self._utterance = b""
 
     def url(self):
@@ -86,7 +90,38 @@ class LocalVoice(OpenAIRealtimeBackend):
                 if event["type"] != "session.created":
                     raise ValueError("Local voice server rejected audio setup")
 
+    def prepare_dictation(self):
+        # Drop audio during command verification and while the Mac releases its mic.
+        self._mic.clear()
+        self._utterance = b""
+        self._mute_input = True
+
+    def start_dictation(self, session, agent):
+        self.prepare_dictation()
+        self._dictating = True
+        task = asyncio.create_task(session.dictate_openwhispr(agent))
+        self._dictation_task = task
+        agent.tasks.add(task)
+
+        def finished(done):
+            agent.tasks.discard(done)
+            self._dictation_task = None
+            self._mute_input = False
+            self._dictating = False
+
+        task.add_done_callback(finished)
+
+    async def close(self):
+        task = self._dictation_task
+        if task is not None:
+            if not task.cancelling():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await super().close()
+
     async def send_audio(self, pcm, rate):
+        if self._mute_input:
+            return
         # Keep only microphone data, never audio supplied by the model.
         if rate == self.audio_rate:
             self._mic.extend(pcm)
@@ -132,6 +167,10 @@ class LocalVoice(OpenAIRealtimeBackend):
         pcm, self._utterance = self._utterance, b""
         if not transcript.strip():
             return
+        if self._dictating:
+            return
+        if TRANSCRIBE.fullmatch(transcript.strip()):
+            self.prepare_dictation()
         try:
             status = await session.local_voice_command(agent, transcript, pcm)
             # The app routes prompt-tagged microphone frames to local Whisper
@@ -148,6 +187,9 @@ class LocalVoice(OpenAIRealtimeBackend):
                     status = {}
         except Exception:
             status = "I couldn't process that command. Check Yo Chat."
+        finally:
+            if not self._dictating:
+                self._mute_input = False
         if agent.closed or session.live is not agent:
             return
         if status is None:

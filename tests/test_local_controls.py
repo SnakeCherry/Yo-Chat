@@ -340,3 +340,43 @@ def test_local_live_confirmation_uses_prompt_audio(router, monkeypatch, spoken, 
                 s.live = None
 
     asyncio.run(asyncio.wait_for(run(), 6))
+
+
+@pytest.mark.parametrize("heard", [
+    "Can you search up lamps?", "Can you search up, lamps?", "Can you search lamps?",
+    "Could you please search up lamps for me?", "Search, up lamps on Google.",
+])
+def test_polite_voice_search(router, monkeypatch, heard):
+    from types import SimpleNamespace
+    from freefall.server import session
+
+    monkeypatch.setattr(assistant, "current", lambda *_: router)
+    recognizer = SimpleNamespace(transcribe=AsyncMock(return_value=heard))
+    monkeypatch.setattr(session, "make_stt", lambda *_: recognizer)
+
+    async def run():
+        async with client("drive", stt="whisper-local") as (ws, s):
+            s.capabilities.update(["assistant.localControls", "assistant.browser", "assistant.edit"])
+            s.state["frontmost_bundle"] = "com.apple.Notes"
+            agent = SimpleNamespace(closed=False)
+            s.live = agent
+            try:
+                task = asyncio.create_task(s.local_voice_command(agent, "Can you search up lamps?", b"\x40\x01" * 12000))
+                cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                assert cmd["line"] == 'open "https://www.google.com/search?q=lamps"'
+                await ack(ws, cmd)
+                assert "asked the browser" in await task
+            finally:
+                s.live = None
+
+    asyncio.run(asyncio.wait_for(run(), 6))
+
+
+@pytest.mark.parametrize("phrase", [
+    "search my email for lamps", "search this page for lamps", "search YouTube for lamps",
+    "search up this song", "search lamps and then click buy", "search passwords",
+])
+def test_search_stays_scoped(phrase):
+    from freefall.assistant.context import match
+    intent = match(phrase, FIREFOX)
+    assert not intent or intent.kind != "search"

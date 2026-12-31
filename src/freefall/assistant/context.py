@@ -144,11 +144,29 @@ def match(request, bundle, recent=None):
         query = (m[1] or m[2]).strip(" “”\"")
         if query and len(query) <= 100 and not re.search(r"\b(?:and then|and click|button|password|passcode|secret|token)\b", query, re.I):
             return Intent("sequence", steps=(action("find", bundle), Intent("find_text", text=query)))
-    if m := re.fullmatch(r"(?:(?:open|give me|bring up|get) (?:a new|another|a fresh) tab(?: going)? and )?(?:google|search (?:google |the web )?for|search up(?! (?:this |the )?song\b)|look up) (.{1,100})", text, re.I):
-        if re.search(r"\b(?:password|passcode|secret|token|api key)\b", m[1], re.I):
+    # Speech recognition can punctuate a pause after "search" or "up".
+    search = re.fullmatch(
+        r"(?:(?:open|give me|bring up|get) (?:a new|another|a fresh) tab(?: going)? and )?"
+        r"(google|look up|search(?:[,:]? +(?:up(?: +for)?|(?:google|the web)(?: +for)?|for))?)"
+        r"[,:]? +(.{1,100})", text, re.I,
+    )
+    if search:
+        verb, query = search.groups()
+        query = re.sub(r"(?:,? for me| on google|,? please){1,3}$", "", query, flags=re.I).strip()
+        if not query or query.casefold() in ("up", "for", "up for"):
+            return Intent("clarify", text="What should I search for?")
+        # Leave scoped searches to their own handlers.
+        if (verb.casefold() == "search up" and re.match(r"(?:this |the )?song\b", query, re.I)
+                or verb.casefold() == "search" and re.match(r"(?:you ?tube|(?:this|the) page)\b", query, re.I)
+                or re.search(r"\b(?:on|in|into) you ?tube\b", query, re.I)):
+            return None
+        if verb.casefold() == "search" and re.match(
+                r"(?:my|this|these|the current|in|on|through|files|mail|email|messages|history|contacts)\b", query, re.I):
+            return None
+        if re.search(r"\b(?:passwords?|passcodes?|secrets?|tokens?|api keys?)\b", query, re.I):
             return Intent("clarify", text="Please leave private information out of web searches.")
-        if not re.search(r"\b(?:and then|then|and (?:open|play|send|click|type|download)|on youtube)\b", m[1], re.I):
-            return Intent("search", text="https://www.google.com/search?q=" + quote_plus(m[1]))
+        if not re.search(r"\b(?:and then|then|and (?:open|play|send|click|type|download))\b", query, re.I):
+            return Intent("search", text="https://www.google.com/search?q=" + quote_plus(query))
     text = text.casefold()
     if text in ("open another one", "give me another one", "another one", "one more", "do that again", "another", "same again"):
         if recent and recent.text == bundle and recent.keys in (KEYS["new_tab"], KEYS["next_tab"], KEYS["previous_tab"], KEYS["zoom_in"], KEYS["zoom_out"]):
