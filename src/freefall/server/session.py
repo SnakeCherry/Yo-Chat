@@ -23,7 +23,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import assistant, draw, instant
-from ..assistant import context as desktop, control, download, login, mpvcontrol, ocr, photobooth, place, quick, rebuild, shadow100, shazam, wake
+from ..assistant import context as desktop, control, download, login, mpvcontrol, ocr, phone, photobooth, place, quick, rebuild, shadow100, shazam, wake
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
@@ -1480,6 +1480,13 @@ class Session:
                     else:
                         router.record("Native", action="shazam")
                         self.shazam_job = self.side_job(shazam.job(self))
+                    return
+                if phone.REQUEST.fullmatch(router.expand(text).strip()) and login.allowed(self):
+                    if getattr(self, "phone_job", None) and not self.phone_job.done():
+                        await self.assistant_notice("Already sending · Chat, stop cancels it")
+                    else:
+                        router.record("Native", action="send_to_phone")
+                        self.phone_job = self.side_job(phone.job(self, assistant.ROOT))
                     return
                 if re.fullmatch(r"stop (?:the )?music[.!?]*", text, re.I) and self.music_process:
                     self.stop_music()
