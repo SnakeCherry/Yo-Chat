@@ -16,7 +16,7 @@ class VoiceTiming:
     router: object
     started: float
     transcript: float
-    handsfree: bool
+    mode: str
     sent: bool = False
 
     def first_send(self):
@@ -29,7 +29,7 @@ class VoiceTiming:
         if sent is None:
             return
         now = time.monotonic()
-        self.router.record("Voice", mode="handsfree" if self.handsfree else "ptt",
+        self.router.record("Voice", mode=self.mode,
                            to_send_ms=(sent-self.started)*1000, text_to_send_ms=(sent-self.transcript)*1000,
                            first_ack_ms=(now-self.started)*1000 if ok else None, acknowledged=ok)
 
@@ -64,7 +64,7 @@ def report(path):
                 requests[request] = route
         if row.get("outcome") in ("done", "stopped", "error", "timeout", "clarify"):
             outcomes[route, row["outcome"]] += 1
-        if route == "Voice" and row.get("mode") in ("handsfree", "ptt"):
+        if route == "Voice" and row.get("mode") in ("handsfree", "ptt", "local-voice"):
             route = row["mode"]
             if type(row.get("acknowledged")) is bool:
                 sends[route, row["acknowledged"]] += 1
@@ -87,7 +87,7 @@ def report(path):
         lines.append(f"Voice routes ({len(requests)} transcribed requests) " + ", ".join(
             f"{route} {counts[route]}" for route in ("Native", "Local", "Spark", "unclassified")
         ))
-    for mode in ("handsfree", "ptt"):
+    for mode in ("handsfree", "ptt", "local-voice"):
         ok, failed = sends[mode, True], sends[mode, False]
         if ok + failed:
             lines.append(f"{mode} acknowledged {ok}/{ok+failed} first commands")

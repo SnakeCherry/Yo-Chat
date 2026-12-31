@@ -799,7 +799,7 @@ class Session:
             if not self.guard_tripped():
                 previous = self.job
                 self.request_pointer = None if handsfree is not None else self.request_pointer
-                timing = (metrics.VoiceTiming(router, started, transcript, handsfree is not None)
+                timing = (metrics.VoiceTiming(router, started, transcript, "handsfree" if handsfree is not None else "ptt")
                           if router and router.settings.get("timings") else None)
                 token = metrics.voice.set(timing)
                 try:
@@ -2075,7 +2075,16 @@ class Session:
                     if isinstance(ref, str) and re.fullmatch(r"voice-window-[a-fA-F0-9-]{36}", ref):
                         name = feedback.window_name or (intent.text if intent.kind == "open" else "window")
                         self.live.voice_window = voice_memory.Window(ref, name, time.monotonic() + 90)
-                if status == "done" and intent.kind == "sequence" and intent.text == assistant.DICTATION_HINT:
+                if status == "done" and intent.kind == "screen":
+                    last = screen.parse(intent.text)[-1]
+                    if isinstance(last, screen.Condition):
+                        message = "I verified the requested screen condition."
+                    elif last.highlight:
+                        message = "I found the control and requested a highlight."
+                    else:
+                        message = "The Mac acknowledged the click."
+                    await self.assistant_notice(message)
+                elif status == "done" and intent.kind == "sequence" and intent.text == assistant.DICTATION_HINT:
                     await self.assistant_notice(assistant.DICTATION_HINT)
                 elif status == "done" and self.mode in ("drive", "background") and intent.web_request:
                     if b and getattr(b.executor, "acknowledged_open", None) == intent.text:
@@ -2204,8 +2213,10 @@ class Session:
             return "I couldn't verify the command. Please use the talk keys."
         # A loopback Realtime peer can supply arbitrary transcripts. Use only
         # the app's own local recognizer to determine what to execute.
+        started = time.monotonic()
         stt = make_stt(self.cfg.stt, self.cfg)
         text = clean_transcript(await stt.transcribe(pcm, 24000))
+        recognized = time.monotonic()
         if self.live is not agent or agent.closed or self.guard_tripped() or self.stopping:
             return None
         action = classify_command(text) if text else "ignore"
@@ -2257,6 +2268,9 @@ class Session:
         agent.last_confirmation = None
         previous_window = getattr(agent, "voice_window", None)
         agent.voice_window = None
+        timing = metrics.VoiceTiming(router, started, recognized, "local-voice")
+        router.record("Voice", mode=timing.mode, transcription_ms=(recognized - started) * 1000)
+        timing_token = metrics.voice.set(timing)
         token = voice_result.current.set(feedback)
         try:
             previous = getattr(self, "job", None)
@@ -2288,6 +2302,7 @@ class Session:
             return feedback.facts(self.mode)
         finally:
             voice_result.current.reset(token)
+            metrics.voice.reset(timing_token)
 
     async def live_start(self, provider=None, speak=False, voice=None):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend

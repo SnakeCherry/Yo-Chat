@@ -116,5 +116,7 @@ async def run(session, brain, steps):
         result = brain.timings[-1].extra
         if result.get("error") or result.get("verdict") == "deny":
             break
+        if result.get("skipped") or result.get("repeat_skipped") or brain.timings[-1].dispatched_t is None:
+            raise Unverified("The screen click was not dispatched.")
         previous = current
     return lines
