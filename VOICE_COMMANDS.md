@@ -43,3 +43,7 @@ For example, append “park this” to the existing list in `actions.json`. Keep
 ```
 
 Each list replaces the defaults for its key. Omitted keys use built-in defaults. Use literal phrases and existing keys. For `open {target}`, add only the verb, such as “bring out”. No regular expressions or shell commands are needed. For personal apps, folders, websites and fixed phrases, use `local/config/aliases.json`. Check that file too if a nickname already has a meaning.
+
+## Send to phone
+
+Say “send to phone” or “send this to my phone”. Yo Chat sends the Finder selection, or the file open in the front window, using `localsend-cli`. Put your phone’s LocalSend name (or IP address) in `local/config/phone.txt`, and keep LocalSend open on the phone. This needs Drive or Background mode.
