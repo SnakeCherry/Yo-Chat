@@ -643,6 +643,7 @@ public final class ClientSession {
             let (name, found, complete) = AXSearch.collect(of: app, mapping: mapping, limit: 300, maxNodes: 4000)
             let window = voiceLinks ? app.flatMap(Executor.focusedWindow) : nil
             let page = window?.first(maxNodes: 300, where: { $0.role == "AXWebArea" })
+            let tab = window.flatMap(VoiceObservation.selectedTab)
             let pageID = page.flatMap { VoiceObservation.token(VoiceObservation.address($0)) }
             let ready = page.map { VoiceObservation.ready($0) } ?? false
             let els = found.map { node, info in
@@ -663,7 +664,7 @@ public final class ClientSession {
                                      frame: mapping.map { [$0.shotW, $0.shotH] })
                 reply.complete = complete && !wins.isEmpty
                 if let window, let pageID {
-                    reply.window_token = String(CFHash(window.element))
+                    reply.window_token = String(CFHash(window.element)) + "/" + (tab.map { String(CFHash($0.element)) } ?? "")
                     reply.page_token = pageID
                     reply.page_ready = ready
                 }

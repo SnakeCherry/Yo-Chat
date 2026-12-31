@@ -27,6 +27,13 @@ enum VoiceObservation {
               busy: web.attr("AXBusy") as? Bool, populated: !web.children.isEmpty)
     }
 
+    static func selectedTab(_ window: AXNode) -> AXNode? {
+        window.first(maxNodes: 350) {
+            ($0.role == "AXTab" || $0.subrole == "AXTabButton") &&
+                (($0.attr(kAXSelectedAttribute) as? Bool) == true || ($0.attr(kAXValueAttribute) as? Bool) == true)
+        }
+    }
+
     static func snapshot(_ command: Command, kind: String?, browser: Bool) -> (() -> String?)? {
         let chord: String
         switch command {
@@ -83,22 +90,16 @@ enum VoiceObservation {
                     ? "scroll_changed" : nil
             }
         }
-        func tab() -> AXNode? {
-            window.first(maxNodes: 350) {
-                ($0.role == "AXTab" || $0.subrole == "AXTabButton") &&
-                    (($0.attr(kAXSelectedAttribute) as? Bool) == true || ($0.attr(kAXValueAttribute) as? Bool) == true)
-            }
-        }
-        if ["cmd+t", "cmd+shift+t", "control+tab", "control+shift+tab"].contains(chord), let old = tab() {
+        if ["cmd+t", "cmd+shift+t", "control+tab", "control+shift+tab"].contains(chord), let old = selectedTab(window) {
             return {
-                guard valid(), let new = tab(), !CFEqual(old.element, new.element) else { return nil }
+                guard valid(), let new = selectedTab(window), !CFEqual(old.element, new.element) else { return nil }
                 return "tab_changed"
             }
         }
-        if ["cmd+[", "cmd+]"].contains(chord), let original = tab(),
+        if ["cmd+[", "cmd+]"].contains(chord), let original = selectedTab(window),
            let web = window.first(maxNodes: 300, where: { $0.role == "AXWebArea" }), let old = address(web) {
             return {
-                guard valid(), let current = tab(), CFEqual(original.element, current.element),
+                guard valid(), let current = selectedTab(window), CFEqual(original.element, current.element),
                       let next = window.first(maxNodes: 300, where: { $0.role == "AXWebArea" }),
                       ready(next), let url = address(next), url != old else { return nil }
                 return "address_changed"

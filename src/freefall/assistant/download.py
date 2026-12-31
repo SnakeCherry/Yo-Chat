@@ -128,6 +128,14 @@ def allowed(s):
             and not s.stopping and not s.guard_tripped() and not s.frames_held)
 
 
+def verified_file(before, destination):
+    try:
+        after = destination.lstat()
+    except OSError:
+        return False
+    return os.path.samestat(before, after) and after.st_size == before.st_size and after.st_size > 0
+
+
 async def run(s, router, address, fmt="mp3"):
     if fmt not in ("mp3", "mp4"):
         raise ValueError("Unsupported media format")
@@ -207,8 +215,7 @@ async def run(s, router, address, fmt="mp3"):
             before = media.stat()
             destination = folder / media.name
             os.link(media, destination)
-        after = destination.lstat()
-        if not os.path.samestat(before, after) or after.st_size != before.st_size or not after.st_size:
+        if not verified_file(before, destination):
             return await notice("I couldn't verify the saved file.")
         if feedback := voice_result.current.get():
             feedback.report = f"I verified the saved {label} file."

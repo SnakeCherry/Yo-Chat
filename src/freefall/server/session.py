@@ -2104,6 +2104,7 @@ class Session:
                 if feedback and feedback.close_requested:
                     feedback.close_verified = bool(status == "done" and b and getattr(b.executor, "verified_control", False))
                 if (feedback and feedback.agent is self.live and self.live is not None and status == "done"
+                        and (feedback.turn is None or getattr(self.live.backend, "turn", None) == feedback.turn)
                         and self.mode in ("drive", "background") and b and intent.operation != "close"
                         and intent.kind in ("open", "named_window")):
                     ref = getattr(b.executor, "window_ref", None)
@@ -2155,6 +2156,14 @@ class Session:
                     await self.assistant_notice(
                         ({"window": "Done · ", "media": "Done · ", "edit": "Done · ", "browser": "Done · ", "pause_media": "Paused ", "close_window": "Closed ", "close_claude": "Closed ", "song": "Opened song · ", "sequence": "Done · "}.get(intent.kind, "Opened ") + target) + (" in the background" if self.mode == "background" else "")
                     )
+                if feedback:
+                    observed = bool(feedback.web_visible and feedback.web_ack or feedback.close_verified
+                                    or feedback.report and not feedback.partial)
+                    source = "document" if web_visible else "steps" if feedback.completed else "client" if observed else "none"
+                    outcome = ("partial" if feedback.partial and feedback.completed else
+                               "failed" if feedback.error else "observed" if observed else "unconfirmed")
+                    router.record("Voice", event="evidence", action=intent.kind, evidence=source,
+                                  outcome=outcome, elapsed_ms=round((time.monotonic() - feedback.started) * 1000))
             if self.telemetry:
                 self._log_instant(intent.kind, status, b.timings if b else ())
         self.tasks.done(t.id)

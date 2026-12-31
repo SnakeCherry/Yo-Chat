@@ -387,10 +387,12 @@ async def click_once(s, phrase, place, pin):
         pins = {}
         links = await browser_links(s, phrase, pins)
         matches = [rect for rect in links if inside_link(s, place, [rect])]
-        if len(matches) != 1 or pins.get(matches[0]) != pin:
+        if len(matches) != 1 or pins.get(matches[0]) != pin or not pin[2]:
             await s.assistant_notice("The link changed. Please choose it again.")
             return False
     if s.stopping or s.guard_tripped():
+        return False
+    if feedback and feedback.turn is not None and getattr(getattr(s.live, "backend", None), "turn", None) != feedback.turn:
         return False
     await click(place["x"], place["y"])
     if feedback and pin and pin[2] and pin[2] != pin[1]:
@@ -466,6 +468,8 @@ async def handle(s, text):
         if feedback := voice_result.current.get():
             feedback.report = "Which match do you mean? Say the number or more of the title."
         if not await s.picks.offer(phrase, found):
+            if feedback:
+                feedback.report = "There are several matches. Say more of the title."
             await s.assistant_notice(f"“{phrase}” appears {len(found)} times on screen. Say more of the name.")
         return True
     if not await click_once(s, phrase, found[0], found[0].get("pin")):

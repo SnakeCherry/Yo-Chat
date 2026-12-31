@@ -6,7 +6,7 @@ from ..assistant import wake
 
 PREFIX = re.compile(
     r"^(?:(?:hey |yo )?chat[, ]+|actually[, ]+|please |i (?:want|need) you to |"
-    r"(?:can|could|would|will) you (?:please |also |mind )?)+", re.I
+    r"(?:can|could|would|will) you (?:please |also |mind )?|would you kindly |can we |let[’']s )+", re.I
 )
 FOREIGN = re.compile(r"^(?:abre|abrir|cierra|busca|ouvre|ferme|cherche|öffne|schließe|apri|chiudi)\b|^(?:打开|关闭|搜索|開いて)", re.I)
 CLAIM = re.compile(
@@ -16,6 +16,8 @@ CLAIM = re.compile(
     r"i(?:'ll| will|'m| am| can) (?:now |just |go ahead and )?(?:open|close|click|type|search|play|"
     r"do that|take care|launch|run|start|send|download|save|switch|turn|change|copy|move|pause|resume)\w*|"
     r"(?:is|was|has been|are) (?:now |successfully )?(?:open|closed|playing|paused|sent|saved|complete|done|ready)|"
+    r"(?:opening|launching|closing|searching|playing|clicking|downloading|sending|saving) (?:it|that|your|the|now|youtube|github)|"
+    r"(?:i'm|i am) (?:going to|about to) (?:open|close|search|click|play|send)|"
     r"he abierto|listo|c'est fait|erledigt)\b|已(?:经)?(?:打开|关闭|完成)", re.I
 )
 

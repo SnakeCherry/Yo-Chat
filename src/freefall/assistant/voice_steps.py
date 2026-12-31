@@ -23,13 +23,17 @@ async def editor_request(router, text):
 
 def supports(step, previous):
     if step.kind == "type":
-        return previous and previous.operation == "activate" and previous.query in EDITORS
+        return previous is not None and previous.operation == "activate" and previous.query in EDITORS
     if step.kind == "open":
         return step.web_request or step.operation == "activate"
     if step.kind in ("scroll", "repeat"):
         return True
-    return step.kind in ("browser", "edit", "media", "press") and step.keys in {
-        ("cmd", "a"), ("cmd", "c"), ("space",), ("volumeup",), ("volumedown",),
+    if step.kind == "press":
+        return step.keys in (("volumeup",), ("volumedown",))
+    if step.kind == "media":
+        return step.keys == ("space",)
+    return step.kind in ("browser", "edit") and step.keys in {
+        ("cmd", "a"), ("cmd", "c"),
         ("pageup",), ("pagedown",), ("home",), ("end",), ("control", "tab"), ("control", "shift", "tab"),
     }
 
@@ -46,7 +50,8 @@ async def run(session, brain, steps, lines, feedback):
     for i, (step, line) in enumerate(zip(steps, lines)):
         if session.guard_tripped() or session.stopping or brain.interrupted.is_set():
             return False
-        if feedback.turn is not None and getattr(session.live.backend, "turn", None) != feedback.turn:
+        if feedback.turn is not None and (feedback.agent is not session.live
+                                          or getattr(session.live.backend, "turn", None) != feedback.turn):
             return False
         sink.required_window = None
         if step.kind == "type":

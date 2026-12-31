@@ -7,6 +7,7 @@ from contextvars import ContextVar
 
 class VoiceResult:
     def __init__(self):
+        self.started = time.monotonic()
         self.agent = None
         self.turn = None
         self.completed = []
