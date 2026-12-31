@@ -206,9 +206,11 @@ public final class VoicePlayer {
 
     public init() {}
 
-    public func play(_ pcm: Data) {
+    public func play(_ pcm: Data) { play(pcm, completed: nil) }
+
+    func play(_ pcm: Data, completed: (() -> Void)?) {
         let n = pcm.count / 2
-        guard n > 0, let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)) else { return }
+        guard n > 0, let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)) else { completed?(); return }
         buf.frameLength = AVAudioFrameCount(n)
         var samples = [Int16](repeating: 0, count: n)
         _ = samples.withUnsafeMutableBytes { pcm.copyBytes(to: $0) }
@@ -218,11 +220,17 @@ public final class VoicePlayer {
         if !started {
             engine.attach(node)
             engine.connect(node, to: engine.mainMixerNode, format: format)
-            do { try engine.start() } catch { return }
+            do { try engine.start() } catch { completed?(); return }
             node.play()
             started = true
         }
-        node.scheduleBuffer(buf)
+        if let completed {
+            node.scheduleBuffer(buf, completionCallbackType: .dataPlayedBack) { _ in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: completed)
+            }
+        } else {
+            node.scheduleBuffer(buf)
+        }
     }
 
     /// Barge-in: drop whatever is still queued.
@@ -237,5 +245,32 @@ public final class VoicePlayer {
         node.stop()
         engine.stop()
         started = false
+    }
+}
+
+/// Playback runs on the main queue while the microphone reads on its tap thread.
+/// Only the last scheduled buffer may reopen the mic after the speaker tail.
+final class LocalPlaybackGate {
+    private let lock = NSLock()
+    private var generation: UInt64 = 0
+    private var playing = false
+
+    var isPlaying: Bool { lock.withLock { playing } }
+
+    func begin() -> UInt64 {
+        lock.withLock {
+            generation &+= 1
+            playing = true
+            return generation
+        }
+    }
+
+    @discardableResult
+    func finish(_ token: UInt64? = nil) -> Bool {
+        lock.withLock {
+            guard playing, token == nil || token == generation else { return false }
+            playing = false
+            return true
+        }
     }
 }

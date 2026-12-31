@@ -903,6 +903,18 @@ final class AppState: ObservableObject {
             if self.live { self.endLive(notify: false) }
             if lost { self.recover(after: why) }
         }
+        s.events.localPlayback = { [weak self, weak s] playing in
+            guard let self, self.session === s, self.localConversation else { return }
+            self.liveDetail = playing ? "Speaking" : "Ready"
+        }
+        s.events.liveActivity = { [weak self, weak s] activity in
+            guard let self, self.session === s, self.localConversation, self.liveDetail != "Speaking" else { return }
+            if activity.who == "user" {
+                self.liveDetail = activity.active ? "Hearing you" : "Thinking…"
+            } else if !activity.active {
+                self.liveDetail = "Ready"
+            }
+        }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
             if self.localConversation {
@@ -912,7 +924,7 @@ final class AppState: ObservableObject {
                     return
                 }
                 guard self.liveDetail == "Starting" else { return }
-                self.liveDetail = "Listening"
+                self.liveDetail = "Ready"
                 self.mic.deviceID = self.chosenMicrophone
                 self.beginAudioCapture(requiresLive: true)
                 do { try self.mic.start() } catch {
@@ -1320,6 +1332,9 @@ final class AppState: ObservableObject {
 
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
+    let voiceServer = LocalVoiceServer()
+    private var voiceStartup: Task<Void, Never>?
+
     func setLocalConversation(_ on: Bool) {
         if !on {
             if localConversation { endLive(notify: true) }
@@ -1338,7 +1353,22 @@ final class AppState: ObservableObject {
         live = true
         liveDetail = "Starting"
         session.speakLive = liveVoice
-        session.startLive(provider: "local-voice")
+        voiceStartup = Task { @MainActor [weak self, weak session] in
+            guard let self else { return }
+            do {
+                try await self.voiceServer.ensureRunning()
+                guard !Task.isCancelled, self.localConversation else { return }
+                guard let session, self.session === session, self.status == .connected else {
+                    self.endLive(notify: false)
+                    return
+                }
+                session.startLive(provider: "local-voice")
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.endLive(notify: false)
+                self.overlay.model.showError("Voice startup failed. See local/logs/voice-startup.log")
+            }
+        }
     }
 
     func setLive(_ on: Bool) {
@@ -1377,6 +1407,8 @@ final class AppState: ObservableObject {
     func endLive(notify: Bool) {
         guard live else { return }
         live = false
+        voiceStartup?.cancel()
+        voiceStartup = nil
         localConversation = false
         session?.speakLive = liveVoice
         liveDetail = nil

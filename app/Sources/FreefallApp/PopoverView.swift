@@ -39,7 +39,7 @@ struct PopoverView: View {
             }
             askField.padding(.horizontal, 14)
             talkHint.padding(.horizontal, 14).padding(.top, 6)
-            Toggle("Voice-to-voice · on this Mac", isOn: Binding(
+            Toggle(state.localConversation ? "Voice-to-voice · \(state.liveDetail ?? "Starting")" : "Voice-to-voice · on this Mac", isOn: Binding(
                 get: { state.localConversation }, set: { state.setLocalConversation($0) }))
                 .toggleStyle(.switch).controlSize(.small)
                 .disabled(!state.localConversation && (state.live || state.listening || state.status != .connected))

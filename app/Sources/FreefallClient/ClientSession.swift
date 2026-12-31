@@ -101,6 +101,7 @@ public struct SessionEvents {
     public var frame: (CapturedFrame) -> Void = { _ in }
     public var liveState: (LiveState) -> Void = { _ in }
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
+    public var localPlayback: (Bool) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
     public var axQuery: (AXQuery, Int, Double) -> Void = { _, _, _ in }  // (query, elements, ms)
     /// A point or ink line was shown on the overlay.
@@ -170,6 +171,7 @@ public final class ClientSession {
     public var onReplyWindow: ((String, Double) -> Void)?
     public var onReplyClosed: ((String) -> Void)?
     public var microphoneOpen: (() -> Bool)?
+    private let playbackGate = LocalPlaybackGate()
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
     var lastFocus: (role: String, title: String, context: String)?
@@ -281,7 +283,17 @@ public final class ClientSession {
         connection.onEvent = { [weak self] in self?.handle($0) }
         connection.onMedia = { [weak self] m in
             guard let self, self.mayTalk, m.kind == .voice, self.speakLive, !self.stopped else { return }
-            self.voice.play(m.payload)
+            if self.live?.provider == "local-voice" {
+                let starting = !self.playbackGate.isPlaying
+                let token = self.playbackGate.begin()
+                if starting { self.events.localPlayback(true) }
+                self.voice.play(m.payload) { [weak self] in
+                    guard let self, self.playbackGate.finish(token) else { return }
+                    self.events.localPlayback(false)
+                }
+            } else {
+                self.voice.play(m.payload)
+            }
         }
         connection.onClose = { [weak self] why in
             self?.events.disconnected(why)
@@ -540,7 +552,9 @@ public final class ClientSession {
 
     public func sendAudio(_ chunk: Data, seq: UInt32, wake: Bool = false) {
         guard mayTalk else { return }
-        connection.send(media: MediaFrame(kind: wake ? .wake : .pcm16, ts: clock.now(), seq: seq, payload: chunk))
+        // Keep VAD timing intact without feeding a spoken reply back into the model.
+        let payload = !wake && playbackGate.isPlaying ? Data(count: chunk.count) : chunk
+        connection.send(media: MediaFrame(kind: wake ? .wake : .pcm16, ts: clock.now(), seq: seq, payload: payload))
     }
 
     /// Push to talk released. Carries the pointer at that moment, so a spoken
@@ -600,6 +614,7 @@ public final class ClientSession {
     }
 
     public func stopLive() {
+        playbackGate.finish()
         send(EventType.liveStop, [String: String]())
         voice.flush()
     }
@@ -979,7 +994,7 @@ public final class ClientSession {
         case EventType.liveState:
             if let l = try? env.payload(LiveState.self) {
                 live = l.on ? l : nil
-                if !l.on { voice.flush() }
+                if !l.on { playbackGate.finish(); voice.flush() }
                 overlay?.model.set(state: l.on && config.sendsMicrophone ? .listening : .idle)
                 if let e = l.error { overlay?.model.showError(e) }
                 events.liveState(l)
