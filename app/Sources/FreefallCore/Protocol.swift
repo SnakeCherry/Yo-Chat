@@ -555,6 +555,7 @@ public struct WireCommand: Codable, Equatable, Sendable {
     public var ax_only: Bool?
     public var close_claude: Bool?
     public var local_control: [String:String]?
+    public var required_window: String?
     public var browser_bundle: String?
     public var edit_bundle: String?
     public var scoped_kind: String?

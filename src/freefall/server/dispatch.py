@@ -333,6 +333,10 @@ class WireSink(Executor):
             frame_seq=frame.seq,
             mode=s.mode,
         )
+        if (reference := getattr(self, "required_window", None)) and cmd.verb == "type":
+            if s.mode != "drive" or "assistant.pinnedInsertion" not in s.capabilities:
+                return ExecResult(cmd, error="stale_target")
+            item["required_window"] = reference
         if control := getattr(self, "local_control", None):
             if (not s.owner or s.target_app or s.private_capture or "assistant.localControls" not in s.capabilities
                     or (control.keys and (cmd.verb != "press" or tuple(cmd.args["keys"]) != tuple("," if k == "comma" else k for k in control.keys)))
@@ -406,7 +410,8 @@ class WireSink(Executor):
             intent = control or getattr(self, "voice_intent", None)
             if intent:
                 self.control_report = voice_result.control_report(intent, observed, s.mode)
-        elif cmd.verb == "type" and not item.get("browser_bundle") and observed.get("text_matched") == "true":
+        elif cmd.verb == "type" and not item.get("browser_bundle") and observed.get("text_matched") == "true" and (
+                not item.get("required_window") or observed.get("via") == "ax-pinned-insert"):
             self.control_report = "I verified the text in the focused field."
         elif s.mode == "drive" and (item.get("edit_bundle") or item.get("browser_bundle") or cmd.verb == "scroll"):
             self.control_report = voice_result.change_report(cmd, observed)

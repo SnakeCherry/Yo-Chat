@@ -107,3 +107,32 @@ enum VoiceObservation {
         return nil
     }
 }
+
+extension Executor {
+    /// Exactly one AX mutation on the verified editor. Never retry after a missing readback.
+    func insertPinned(_ text: String, reference: String, active: () -> Bool) -> ExecOutcome {
+        let failure = ControlRun.failure("stale_target")
+        guard mode == .drive, targetApp == nil, held.isEmpty, reference.hasPrefix("voice-window-"),
+              let target = rememberedWindow(reference),
+              ["com.apple.Notes", "com.apple.TextEdit", "com.apple.iWork.Pages"].contains(target.app.bundleIdentifier ?? ""),
+              !text.isEmpty, text.count <= 100, text.rangeOfCharacter(from: .controlCharacters) == nil else { return failure }
+        let pid = target.app.processIdentifier
+        let app = AXNode.application(pid: pid)
+        guard let field = app.focused, !field.isSecure, field.pid == pid, field.role == "AXTextArea",
+              field.enabled, field.isSettable(kAXSelectedTextAttribute),
+              let range = AXTextField(field).readRange(), let before = field.value,
+              let expected = Self.expectedInsertion(text, in: before, at: range) else { return failure }
+        func valid() -> Bool {
+            guard active(), target.app.isActive, let window = Self.focusedWindow(target.app),
+                  CFEqual(window.element, target.window.element), let now = app.focused, !now.isSecure,
+                  CFEqual(now.element, field.element), let owner = field.node(kAXWindowAttribute),
+                  CFEqual(owner.element, window.element) else { return false }
+            return active()
+        }
+        guard valid(), field.value == before, AXTextField(field).readRange() == range, valid(),
+              field.set(kAXSelectedTextAttribute, text as CFString) else { return failure }
+        var result = ExecOutcome(ok: true, via: "ax-pinned-insert", postedAt: clock.now())
+        if valid(), field.value == expected, valid() { result.observed["text_matched"] = "true" }
+        return result
+    }
+}

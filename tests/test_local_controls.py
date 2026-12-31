@@ -453,3 +453,41 @@ def test_voice_readback(router, monkeypatch, phrase, observed, expected):
                 s.live = None
 
     asyncio.run(asyncio.wait_for(run(), 5))
+
+
+@pytest.mark.parametrize("opened,typed", [(False, False), (True, False), (True, True)])
+def test_pinned_editor_steps(router, monkeypatch, opened, typed):
+    from types import SimpleNamespace
+    from freefall.server import session
+
+    phrase = "Open Notes and type hello"
+    monkeypatch.setattr(assistant, "current", lambda *_: router)
+    monkeypatch.setattr(controls, "catalog", lambda: APPS)
+    monkeypatch.setattr(session, "make_stt", lambda *_: SimpleNamespace(transcribe=AsyncMock(return_value=phrase)))
+    ref = "voice-window-11111111-1111-1111-1111-111111111111"
+
+    async def run():
+        async with client("drive", stt="whisper-local") as (ws, s):
+            s.capabilities.update(["assistant.localControls", "assistant.pinnedInsertion", "assistant.edit"])
+            agent = SimpleNamespace(closed=False)
+            s.live = agent
+            try:
+                task = asyncio.create_task(s.local_voice_command(agent, phrase, b"\x40\x01" * 12000))
+                cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                assert cmd["local_control"]["query"] == "com.apple.Notes"
+                await send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True,
+                    observed={"verified": str(opened).lower(), "via": "app-open", "window_ref": ref})])
+                if opened:
+                    cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                    assert cmd["required_window"] == ref and cmd["line"] == 'type "hello"'
+                    await send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True,
+                        observed={"via": "ax-pinned-insert", "text_matched": str(typed).lower()})])
+                reply = await task
+                assert ("app is active" in reply) == opened, reply
+                assert ("verified the text" in reply) == typed, reply
+                assert ("couldn't verify" in reply) != typed, reply
+                assert await s.job == typed
+            finally:
+                s.live = None
+
+    asyncio.run(asyncio.wait_for(run(), 6))

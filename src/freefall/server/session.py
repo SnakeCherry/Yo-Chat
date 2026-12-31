@@ -23,6 +23,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import assistant, draw, instant
+from ..assistant import voice_steps
 from ..assistant import metrics, openwhispr, voice_memory, voice_result
 from ..assistant import context as desktop, control, download, login, mpvcontrol, ocr, photobooth, place, quick, rebuild, screen, shadow100, shazam, wake
 from ..app_notes import AppNotes
@@ -1609,6 +1610,13 @@ class Session:
                 recent = self.browser_history.last(time.monotonic(), bundle)
                 if selected_song:
                     intent, route = selected_song, "Native"
+                elif (voice_result.current.get() and self.owner
+                      and (compound := await voice_steps.editor_request(router, text))):
+                    if ("assistant.localControls" not in self.capabilities or self.local or self.target_app
+                            or self.private_capture or (mode or self.mode) != "drive"):
+                        await self.assistant_notice("This requires a connected Mac in Drive mode.")
+                        return
+                    intent, route = compound, "Native"
                 else:
                     intent, route, text = await router.route(
                         text, contextual=contextual, recent=recent, editing=editing,
@@ -2005,13 +2013,21 @@ class Session:
                         lines = await screen.run(self, b, screen.parse(intent.text))
                     except screen.Unverified as exc:
                         raise instant.InstantError(str(exc)) from exc
+                elif intent.steps and (feedback := voice_result.current.get()) and self.mode in ("drive", "background"):
+                    if not await voice_steps.run(self, b, intent.steps, lines, feedback):
+                        feedback.partial = True
+                        self.stopped.add(t.id)
+                        self.tasks.note("Voice sequence stopped before completion", t.id)
+                        await self.assistant_notice(feedback.facts(self.mode))
                 elif intent.steps:
                     await b.raw(lines, stop_on_error=True)
                 else:
                     await b.raw(lines)
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
-            if failed or len(b.timings) < len(lines):
+            if (feedback := voice_result.current.get()) and feedback.partial:
+                status = "stopped"
+            elif failed or len(b.timings) < len(lines):
                 status = "error" if failed else "stopped"
                 self.stopped.add(t.id)
                 why = (

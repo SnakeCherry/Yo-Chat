@@ -9,6 +9,8 @@ class VoiceResult:
     def __init__(self):
         self.agent = None
         self.turn = None
+        self.completed = []
+        self.partial = False
         self.window_name = ""
         self.preserves_window = False
         self.changed = asyncio.Event()
@@ -58,6 +60,10 @@ class VoiceResult:
     def facts(self, mode):
         if self.confirmation == "denied":
             return self.confirmation_reply()
+        if self.partial:
+            if self.completed:
+                return " ".join(self.completed) + " I couldn't verify the next step."
+            return self.report or "I couldn't verify the first step. I stopped there."
         if self.close_requested and mode in ("drive", "background"):
             if self.close_verified or self.error or self.confirmation:
                 return self.confirmation_reply()

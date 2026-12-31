@@ -267,6 +267,7 @@ public final class ClientSession {
         if config.ownerToken != nil && overlay != nil { c.append("assistant.voiceAnswers") }
         c.append("assistant.closeClaude")
         c.append("assistant.localControls")
+        c.append("assistant.pinnedInsertion")
         c.append("assistant.windowActions")
         c.append("assistant.youtube")
         c.append("assistant.browser")
@@ -1498,6 +1499,21 @@ public final class ClientSession {
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
+            if let reference = cmd.required_window {
+                // Never fall back to a system-wide keystroke after a focus change.
+                let result: ExecOutcome
+                if verifyVoice, case .type(let text) = command, cmd.local_control == nil,
+                   cmd.browser_bundle == nil, cmd.edit_bundle == nil {
+                    result = backend.insertPinned(text, reference: reference, active: { self.generation == ticket })
+                } else {
+                    result = ControlRun.failure("stale_target")
+                }
+                DispatchQueue.main.async {
+                    guard self.generation == ticket else { return }
+                    self.finish(cmd, result)
+                }
+                return
+            }
             if let control = cmd.local_control {
                 if control["op"] == "lock_screen" && !lockAllowed {
                     DispatchQueue.main.async {
