@@ -67,3 +67,13 @@ See the [Spark setup instructions](ASSISTANT.md#manage-from-the-freefall-folder)
 Yo Chat is a fork of [Freefall](https://github.com/walidboulanouar/freefall) by Walid Boulanouar and the Freefall contributors. The [upstream guide](https://github.com/walidboulanouar/freefall/blob/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee/README.md) covers the original app, command grammar and safety controls.
 
 [Security](SECURITY.md) · [MIT licence](LICENSE)
+
+## Local voice-to-voice
+
+After installing Yo Chat from this branch, run `./scripts/local-voice` from the checkout and leave the terminal open. This launches [Hugging Face speech-to-speech](https://github.com/huggingface/speech-to-speech) on `127.0.0.1:18766`. The first launch downloads dependencies and several GB of model weights. Wait for the server to finish loading.
+
+1. Connect Yo Chat to its bundled local brain. Use headphones to avoid feeding replies back into the microphone.
+2. In the menu bar, turn on **Voice-to-voice · on this Mac**. This turns off Hands-free. Speak normally and pause for a spoken reply. The microphone stays open between turns.
+3. Switch it off to end the conversation. Press Control-C in the server terminal to unload the models. Turn Hands-free back on separately if desired.
+
+This mode plays the server's voice even when ordinary spoken replies are disabled. The speech server receives microphone audio only. It cannot see the screen or run Mac commands. Use the default local models and only run a trusted server on that port.
