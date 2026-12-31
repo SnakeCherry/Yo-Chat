@@ -31,6 +31,8 @@ With microphone permission, Hands-free starts once at launch when local speech i
 
 ## Voice commands
 
+Set the optional `preferred_name` field in `local/config/settings.json` for “What’s my name?” in local voice mode. The name stays in the local configuration across restarts. Remove the field to forget it. Anyone speaking into the active owner session can hear the answer.
+
 See [what Yo Chat can verify and what still needs work](ACTION_VERIFICATION.md).
 
 | Say | What to expect |

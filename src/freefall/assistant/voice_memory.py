@@ -31,3 +31,22 @@ def followup(router, text):
     if intent and intent.kind == "named_window" and intent.text == "recent":
         return intent
     return None
+
+
+
+def asks_name(router, phrase):
+    words = " ".join(router.strip(phrase).casefold().replace("’", "'").split()).strip(" .!?,")
+    return bool(re.fullmatch(
+        r"(?:(?:can|could|would) you (?:please )?(?:tell me |remind me )?)?"
+        r"(?:(?:what is|what's|whats) my name|what my name is|who am i|"
+        r"do you (?:know|remember) my name|what do you call me|remind me of my name)", words
+    ))
+
+
+def name_reply(router):
+    name = router.settings.get("preferred_name")
+    if isinstance(name, str) and 0 < len(name.strip()) <= 64 and name.isprintable():
+        clean = name.strip()
+        if all(c.isalpha() or c in " -'’" for c in clean) and any(c.isalpha() for c in clean):
+            return f"Your name is {clean}."
+    return "I don't have a name saved for you."
