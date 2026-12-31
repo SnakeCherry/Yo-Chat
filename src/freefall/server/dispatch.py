@@ -427,6 +427,9 @@ class WireSink(Executor):
         observed = reply.get("observed")
         if cmd.verb == "open" and s.mode in ("drive", "background"):
             self.acknowledged_open = cmd.args["text"]
+            if (s.mode == "drive" and isinstance(observed, dict) and observed.get("open") == "url"
+                    and observed.get("web_visible") == "true"):
+                self.visible_web_url = cmd.args["text"]
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
             display = observed.get("opened_app")
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:

@@ -92,3 +92,28 @@ def test_confirmation_audio_must_match_the_actual_result(monkeypatch):
 
     assert asyncio.run(check("I closed Firefox.")) == []
     assert asyncio.run(check("That didn't run.")) == [b"audio"]
+
+
+def test_missed_open_is_not_sent_to_chat():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from freefall.live.local_voice import LocalVoice
+
+    backend = LocalVoice()
+    backend._send = AsyncMock()
+    agent = SimpleNamespace(closed=False)
+    session = SimpleNamespace(local_voice_command=AsyncMock(return_value=None), live=agent)
+    asyncio.run(backend.reply(session, agent, "Open YouTube."))
+    assert "couldn't verify" in backend._required_line
+    assert backend._send.await_args.args[0]["response"]["conversation"] == "none"
+
+
+
+def test_unverified_action_and_unknown_target_get_exact_replies():
+    from freefall.assistant.voice_result import VoiceResult
+
+    outcome = VoiceResult()
+    outcome.record("Requested · Safari")
+    assert "couldn't confirm" in outcome.facts("drive")
+    outcome.record("Unknown destination. Try its full name.")
+    assert "couldn't identify" in outcome.facts("drive")

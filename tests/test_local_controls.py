@@ -380,3 +380,44 @@ def test_search_stays_scoped(phrase):
     from freefall.assistant.context import match
     intent = match(phrase, FIREFOX)
     assert not intent or intent.kind != "search"
+
+
+@pytest.mark.parametrize("heard,ok,observed,expected", [
+    ("Open You Tube.", True, {"open": "url", "web_visible": "true"}, "YouTube is visible in the browser."),
+    ("Open YouTube.", True, {"open": "url"}, "I couldn't confirm that YouTube opened."),
+    ("Open YouTube.", True, {"verified": "true"}, "I couldn't confirm that YouTube opened."),
+    ("Open YouTube.", False, {"open": "url", "web_visible": "true"}, "That didn't work."),
+])
+def test_youtube_voice_requires_visible_destination(router, monkeypatch, heard, ok, observed, expected):
+    from types import SimpleNamespace
+    from freefall.live.local_voice import LocalVoice
+    from freefall.server import session
+
+    monkeypatch.setattr(assistant, "current", lambda *_: router)
+    stt = SimpleNamespace(transcribe=AsyncMock(return_value=heard))
+    monkeypatch.setattr(session, "make_stt", lambda *_: stt)
+
+    async def run():
+        async with client("drive", stt="whisper-local") as (ws, s):
+            s.capabilities.update(["assistant.localControls", "assistant.browser", "assistant.edit"])
+            backend = LocalVoice()
+            backend._send = AsyncMock()
+            agent = SimpleNamespace(closed=False, backend=backend)
+            s.live = agent
+            try:
+                backend._utterance = b"\x40\x01" * 12000
+                task = asyncio.create_task(backend.reply(s, agent, "Open YouTube."))
+                cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                assert cmd["line"] == 'open "https://www.youtube.com/"'
+                backend._send.assert_not_awaited()
+                await send(ws, "computer.command.results", results=[
+                    dict(cmd_id=cmd["cmd_id"], at=1, ok=ok, observed=observed)
+                ])
+                await task
+                await s.job
+                assert backend._required_line.startswith(expected)
+                backend._send.assert_awaited_once()
+            finally:
+                s.live = None
+
+    asyncio.run(asyncio.wait_for(run(), 7))

@@ -2041,9 +2041,11 @@ class Session:
             await self.task_crashed(t, exc)
         finally:
             if route and (router := assistant.current(self.cfg, self.platform)):
+                web_visible = bool(status == "done" and intent.web_request and self.mode == "drive"
+                                   and b and getattr(b.executor, "visible_web_url", None) == intent.text)
                 router.record(route, outcome=status, action=intent.kind,
-                              verified=bool(status=="done" and intent.operation and self.mode in ("drive","background")
-                                            and b and getattr(b.executor,"verified_control",False)),
+                              verified=web_visible or bool(status=="done" and intent.operation and self.mode in ("drive","background")
+                                                           and b and getattr(b.executor,"verified_control",False)),
                               reason=None if status == "done" else (locals().get("failure_code") or "dispatch_incomplete"))
                 if b:
                     router.timings(route, b.timings)
@@ -2064,6 +2066,7 @@ class Session:
                     )
                 feedback = voice_result.current.get()
                 if feedback and feedback.web:
+                    feedback.web_visible = web_visible
                     feedback.web_ack = bool(status == "done" and b
                                             and getattr(b.executor, "acknowledged_open", None) == intent.text)
                 if feedback and feedback.close_requested:
@@ -2087,10 +2090,15 @@ class Session:
                 elif status == "done" and intent.kind == "sequence" and intent.text == assistant.DICTATION_HINT:
                     await self.assistant_notice(assistant.DICTATION_HINT)
                 elif status == "done" and self.mode in ("drive", "background") and intent.web_request:
-                    if b and getattr(b.executor, "acknowledged_open", None) == intent.text:
+                    if web_visible:
+                        await self.assistant_notice("Visible in browser · " + (router.target(intent) or "web page"))
+                    elif b and getattr(b.executor, "acknowledged_open", None) == intent.text:
                         await self.assistant_notice("Requested · " + (router.target(intent) or "web page"))
                     else:
                         await self.assistant_notice("Browser request unconfirmed.")
+                elif (status == "done" and intent.kind == "open" and self.mode in ("drive", "background")
+                      and not (b and getattr(b.executor, "verified_control", False))):
+                    await self.assistant_notice("Requested · " + (router.target(intent) or "Open"))
                 elif status == "done" and intent.operation and self.mode in ("drive", "background"):
                     await self.assistant_notice(("Done · " if b and getattr(b.executor,"verified_control",False) else "Requested · ") + ("YouTube playback" if intent.operation=="play"
                                                               else router.target(intent) or intent.operation))
@@ -2249,7 +2257,7 @@ class Session:
                     or self.private_capture or "assistant.localControls" not in self.capabilities):
                 return "Window control isn't available in this mode."
         elif action == "chat":
-            return None
+            return None if indirect else "I couldn't verify the command. Nothing ran."
         elif indirect or action != "command":
             # Never execute the classifier's prediction or the server text.
             # Recheck the local recording before using the usual action path.
@@ -2288,7 +2296,8 @@ class Session:
                 # Waiting for a voice reply must never cancel the underlying Mac task.
                 notice = asyncio.create_task(feedback.changed.wait())
                 try:
-                    await asyncio.wait({job, notice}, timeout=2.0, return_when=asyncio.FIRST_COMPLETED)
+                    await asyncio.wait({job, notice}, timeout=4.0 if feedback.web else 2.0,
+                                       return_when=asyncio.FIRST_COMPLETED)
                 finally:
                     notice.cancel()
             elif not feedback.changed.is_set() and set(getattr(self, "side_jobs", ())) - side_jobs:

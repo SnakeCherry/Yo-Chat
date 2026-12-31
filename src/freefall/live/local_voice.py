@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 
 from websockets.asyncio.client import connect
 
@@ -192,6 +193,14 @@ class LocalVoice(OpenAIRealtimeBackend):
                 self._mute_input = False
         if agent.closed or session.live is not agent:
             return
+        # A missed command must never be handed to a conversational model
+        # that has no Mac tools but can still promise to perform it.
+        if status is None and re.match(
+            r"^(?:(?:hey |yo )?chat[, ]+)?(?:(?:can|could|would) you[, ]+)?(?:please )?"
+            r"(?:open|launch|close|quit|click|press|search|look up|go to|switch to|play|type|download)\b",
+            transcript.strip(), re.I,
+        ):
+            status = "I couldn't verify that command. Please try again."
         if status is None:
             await self._send({"type": "response.create"})
         elif status:

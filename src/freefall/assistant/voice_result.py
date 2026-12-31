@@ -19,6 +19,7 @@ class VoiceResult:
         self.expires = 0.0
         self.web = False
         self.web_ack = False
+        self.web_visible = False
         self.close_requested = False
         self.close_verified = False
 
@@ -63,11 +64,21 @@ class VoiceResult:
         if self.error:
             return {"outcome": "failed", "reason": self.error, "details": "on screen"}
         if self.web and mode in ("drive", "background"):
+            if mode == "drive" and self.web_ack and self.web_visible:
+                if self.target == "YouTube":
+                    return "YouTube is visible in the browser."
+                return "I can see the requested address in the browser."
             if not self.web_ack:
                 return "I couldn't verify that the browser received the request."
+            if mode == "drive" and self.target == "YouTube":
+                return "I couldn't confirm that YouTube opened."
             return self.web_notice(mode)
         if self.kind == "screen":
             return self.message or "I don't have a confirmed result yet."
+        if self.message.startswith("Requested ·"):
+            return "The request was sent, but I couldn't confirm the result."
+        if self.message.startswith("Unknown destination"):
+            return "I couldn't identify the destination. Please say its full name."
         if self.message:
             return {"result": self.message, **({"window": self.window_name} if self.window_name else {})}
         if mode in ("dry-run", "guide"):
