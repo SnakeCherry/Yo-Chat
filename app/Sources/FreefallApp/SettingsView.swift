@@ -135,7 +135,7 @@ struct SettingsView: View {
             Stepper(value: $state.countdown, in: 1...10) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack { Text("Countdown"); Spacer(); Text("\(state.countdown) s").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2) }
-                    Text("How long a confirmation waits. If you don't choose Now, Freefall does not do it.").font(T.callout).foregroundStyle(P.ink2)
+                    Text("Spoken confirmations to close a named window allow 10 seconds. Unanswered requests are cancelled.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
             Toggle(isOn: $state.driveConsent) {
@@ -384,6 +384,17 @@ struct SettingsView: View {
                      : "The microphone opens while you hold the talk keys, and stays open while Live is on. A chosen microphone that is unplugged falls back to the system default.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
+            Section(header: FormHeader("Voice-to-voice")) {
+                Picker("Conversation voice", selection: $state.conversationVoice) {
+                    ForEach(LiveStart.localVoices, id: \.self) { name in
+                        Text(name.replacingOccurrences(of: "_", with: " ")).tag(name)
+                    }
+                }
+                Text(state.localConversation
+                    ? "Turn Voice-to-voice off and back on to use this voice."
+                    : "Qwen speaks with this voice on your Mac. The Spoken replies setting below is separate.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
             if state.usesSpark {
                 Section(header: FormHeader("Hands-free")) {
                     Button("Open command vocabulary…") {
@@ -395,7 +406,7 @@ struct SettingsView: View {
                     Toggle("Listen for confirmation replies", isOn: Binding(
                         get: { state.assistantPrefs.automaticReplies ?? true },
                         set: { state.assistantPrefs.automaticReplies = $0 }))
-                    Text("Opens the Mac microphone for up to 10 seconds per prompt, even with hands-free off. Anyone nearby can answer yes or no.")
+                    Text("Say yes or no while the prompt is visible. Voice-to-voice uses its open microphone. Otherwise the mic opens for up to 10 seconds. Anyone nearby can answer.")
                         .font(T.callout).foregroundStyle(P.ink2)
                     Picker("Wake phrase", selection: $state.assistantPrefs.phrase) {
                         Text("Yo Chat").tag("Yo Chat")

@@ -5,6 +5,7 @@ import json
 
 from websockets.asyncio.client import connect
 
+from .base import LiveEvent
 from .openai import OpenAIRealtimeBackend
 
 
@@ -48,7 +49,13 @@ class LocalVoice(OpenAIRealtimeBackend):
     prefers_crops = False
     vendor = "local-voice"
 
-    def __init__(self, **kw):
+    speakers = ("Aiden", "Dylan", "Eric", "Ono_Anna", "Ryan", "Serena", "Sohee", "Uncle_Fu", "Vivian")
+
+    def __init__(self, voice="Aiden", **kw):
+        if voice not in self.speakers:
+            raise ValueError("Unknown local voice")
+        self.voice = voice
+        self._required_line = None
         super().__init__("local", api_key="unused", speak=True, transcribe=None, **kw)
         self.name = self.vendor
         self._mic = bytearray()
@@ -69,7 +76,7 @@ class LocalVoice(OpenAIRealtimeBackend):
         session.pop("tool_choice")
         # Wait for local command routing before generating a spoken answer.
         session["audio"]["input"]["turn_detection"]["create_response"] = False
-        session["audio"]["output"] = {"format": {"type": "audio/pcm", "rate": 24000}}
+        session["audio"]["output"] = {"voice": self.voice, "format": {"type": "audio/pcm", "rate": 24000}}
         await self._send(update)
         async with asyncio.timeout(8):
             while True:
@@ -89,7 +96,29 @@ class LocalVoice(OpenAIRealtimeBackend):
         await super().send_audio(pcm, rate)
 
     async def events(self):
+        # Confirmation results are facts. Never play a model's paraphrase
+        # that could turn a refusal or timeout into a success.
+        spoken = ""
+        audio = bytearray()
         async for event in super().events():
+            if self._required_line:
+                if event.kind == "transcript_out":
+                    spoken += event.text
+                    continue
+                if event.kind == "audio_out":
+                    if len(audio) < 48000 * 12:
+                        audio.extend(event.audio)
+                    continue
+                if event.kind in ("turn_complete", "interrupted", "error", "closed"):
+                    required, self._required_line = self._required_line, None
+                    if event.kind == "turn_complete":
+                        yield LiveEvent("transcript_out", text=required)
+                        if spoken.strip() == required and audio:
+                            yield LiveEvent("audio_out", audio=bytes(audio))
+                        else:
+                            yield LiveEvent("interrupted")
+                    spoken = ""
+                    audio.clear()
             if event.kind == "activity":
                 if event.active:
                     self._utterance = b""
@@ -105,6 +134,18 @@ class LocalVoice(OpenAIRealtimeBackend):
             return
         try:
             status = await session.local_voice_command(agent, transcript, pcm)
+            # The app routes prompt-tagged microphone frames to local Whisper
+            # independently. Don't speak over the answer or report a decision
+            # until the Mac has applied its countdown and verification checks.
+            feedback = getattr(agent, "last_confirmation", None)
+            if (isinstance(status, dict) and status.get("outcome") == "waiting for the user to confirm on screen"
+                    and feedback and feedback.confirmation and session.voice_enabled() and session.job):
+                job = session.job
+                await asyncio.wait({job}, timeout=12)
+                if job.done():
+                    status = feedback.facts(session.mode)
+                else:
+                    status = {}
         except Exception:
             status = "I couldn't process that command. Check Yo Chat."
         if agent.closed or session.live is not agent:
@@ -114,6 +155,9 @@ class LocalVoice(OpenAIRealtimeBackend):
         elif status:
             # Isolate the result from past instructions and future conversation.
             prompt = action_prompt(transcript, status)
+            # A generated paraphrase can turn a failed or pending request into success.
+            if isinstance(status, str) or "outcome" in status:
+                self._required_line = prompt.removeprefix("Repeat exactly this sentence and nothing else: ")
             await self._send({
                 "type": "response.create",
                 "response": {

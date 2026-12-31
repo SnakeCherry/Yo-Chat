@@ -239,6 +239,9 @@ final class AppState: ObservableObject {
     // Spoken replies (Settings > Voice). Applied to the next session.
     @Published var voiceOn: Bool { didSet { defaults.set(voiceOn, forKey: "voiceOn"); speechChanged() } }
     @Published var voiceEngine: SpeechSettings.Engine { didSet { defaults.set(voiceEngine.rawValue, forKey: "voiceEngine"); speechChanged() } }
+    @Published var conversationVoice: String {
+        didSet { defaults.set(conversationVoice, forKey: "conversationVoice") }
+    }
     @Published var voiceName: String { didSet { defaults.set(voiceName, forKey: "voiceName"); speechChanged() } }
     @Published var voiceRate: Double { didSet { defaults.set(voiceRate, forKey: "voiceRate"); speechChanged() } }
 
@@ -483,6 +486,8 @@ final class AppState: ObservableObject {
         // Answers are written on screen; speaking them is opt-in (off until turned on).
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? false
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
+        let savedVoice = d.string(forKey: "conversationVoice") ?? "Aiden"
+        conversationVoice = LiveStart.localVoices.contains(savedVoice) ? savedVoice : "Aiden"
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
@@ -948,6 +953,12 @@ final class AppState: ObservableObject {
         // The companion shows the brain's resting Listening only while the
         // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.
         s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live || $0.wakeMic || $0.replyID != nil } ?? false }
+        s.canBorrowLiveMic = { [weak self, weak s] in
+            guard let self, self.session === s else { return false }
+            return self.localConversation && self.live && self.usesSpark && self.voiceStaysLocal
+                && self.services["speech"] == "ready" && self.assistantPrefs.automaticReplies != false
+                && !self.preferenceError && !self.assistantPrefs.excludes(NSWorkspace.shared.frontmostApplication?.localizedName)
+        }
         s.replyWindowActive = { [weak self] id in self?.replyID == id }
         s.onReplyClosed = { [weak self] id in
             if self?.replyID == id { self?.endReply() }
@@ -1057,16 +1068,18 @@ final class AppState: ObservableObject {
         session?.userStop()
     }
 
-    // Borrow an active wake stream, or open a temporary mic just for this prompt.
+    // Borrow the existing local mic, or open one just for this prompt.
     func beginReply(_ id: String, seconds: Double) {
-        guard replyID == nil, id.utf8.count == 32, seconds > 0, !listening, !live,
+        guard replyID == nil, id.utf8.count == 32, seconds > 0, !listening, !live || localConversation,
               wakeToken == nil || wakeMic, assistantPrefs.automaticReplies != false, !preferenceError,
               !assistantPrefs.excludes(NSWorkspace.shared.frontmostApplication?.localizedName) else { return }
         replyID = id
         audioWatchLock.lock()
         audioReplyID = id
         audioWatchLock.unlock()
-        if !wakeMic {
+        if localConversation {
+            liveDetail = "Say yes or no"
+        } else if !wakeMic {
             testVoice?.stop()
             mic.deviceID = chosenMicrophone
             beginAudioCapture(requiresLive: false, replyOnly: true)
@@ -1112,6 +1125,7 @@ final class AppState: ObservableObject {
         audioReplyID = nil
         audioWatchLock.unlock()
         replyID = nil
+        if localConversation { liveDetail = "Ready" }
         session?.endReplyWindow(id)
         if replyOwnsMic {
             replyOwnsMic = false
@@ -1362,7 +1376,7 @@ final class AppState: ObservableObject {
                     self.endLive(notify: false)
                     return
                 }
-                session.startLive(provider: "local-voice")
+                session.startLive(provider: "local-voice", voice: self.conversationVoice)
             } catch {
                 guard !Task.isCancelled else { return }
                 self.endLive(notify: false)
@@ -1406,6 +1420,7 @@ final class AppState: ObservableObject {
 
     func endLive(notify: Bool) {
         guard live else { return }
+        if localConversation { endReply() }
         live = false
         voiceStartup?.cancel()
         voiceStartup = nil

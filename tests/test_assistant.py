@@ -305,7 +305,7 @@ def test_voice_feedback(router, monkeypatch):
             c = (await until(ws, "computer.commands"))["cmds"][0]
             assert c["line"] == 'open "https://blackboard.durham.ac.uk/"'
             await ack(ws, c)
-            assert (await until(ws, "live.transcript"))["text"] == "Opened Blackboard"
+            assert (await until(ws, "live.transcript"))["text"] == "Requested · Blackboard"
             await s.job
 
     asyncio.run(asyncio.wait_for(go(), 4))
@@ -1802,3 +1802,75 @@ def test_voice_conversation_and_scoped_feedback(router, monkeypatch):
         assert await speak(phrase) is None
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("width", [512, 576])
+def test_silero_uses_model_window_and_preserves_context(width):
+    from freefall.assistant.wake import SpeechDetector
+
+    np = pytest.importorskip("numpy")
+    detector = SpeechDetector.__new__(SpeechDetector)
+    detector.np, detector.frame, detector.step = np, width, 512
+    frames = []
+    detector.model = SimpleNamespace(reset=lambda: None, is_speech=lambda x: frames.append(x.copy()) or False)
+    detector.reset()
+    for _ in range(4):
+        detector.voiced(b"\x00\x08" * 960)
+    assert len(frames) == 5
+    assert all(len(frame) == width for frame in frames)
+    context = width - 512
+    assert not frames[0][:context].any()
+    assert frames[0][context:].all()
+    assert frames[1].all()
+    detector.reset()
+    assert len(detector.pending) == context and not detector.pending.any()
+
+
+@pytest.mark.parametrize("phrase,url", [
+    ("Open GitHub.", "https://github.com/"),
+    ("Search up github.com.", "https://www.google.com/search?q=github.com"),
+])
+def test_web_voice_dispatch(router, monkeypatch, phrase, url):
+    from freefall.assistant.voice_result import VoiceResult, current
+
+    monkeypatch.setattr(assistant, "current", lambda *_: router)
+
+    async def run():
+        async with client("drive") as (ws, s):
+            s.capabilities.add("assistant.browser")
+            feedback = VoiceResult()
+            current.set(feedback)
+            await s.start(phrase, user=True)
+            cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            assert cmd["line"] == f'open "{url}"'
+            assert "couldn't verify" in feedback.facts("drive")
+            await ack(ws, cmd)
+            await s.job
+            assert "can't verify that it loaded" in feedback.facts("drive")
+
+    asyncio.run(asyncio.wait_for(run(), 5))
+
+
+def test_voice_badge_choice_requires_verified_number(router, monkeypatch):
+    from freefall.server import session
+
+    monkeypatch.setattr(assistant, "current", lambda *_: router)
+    recog = SimpleNamespace(transcribe=AsyncMock(return_value="One."))
+    monkeypatch.setattr(session, "make_stt", lambda *_: recog)
+    agent = SimpleNamespace(closed=False)
+    s = SimpleNamespace(
+        owner=True, live=agent, guard_tripped=lambda: False, platform="macos",
+        cfg=SimpleNamespace(stt="whisper-local"), stopping=False, confirm_key=None,
+        pending_prompt=lambda: None, turn_busy=lambda: False, start=AsyncMock(), emit=AsyncMock(),
+        mode="drive", consent=True, local=False, private_capture=False, frames_held=False, target_app=None,
+        picks=SimpleNamespace(waiting=True, places=[{}, {}]),
+    )
+
+    def speak():
+        return asyncio.run(session.Session.local_voice_command(s, agent, "two", b"\x40\x01" * 12000))
+
+    assert "verify" in speak()
+    s.start.assert_not_awaited()
+    recog.transcribe.return_value = "Two."
+    speak()
+    s.start.assert_awaited_once_with("Two.", user=True)

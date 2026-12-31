@@ -920,6 +920,11 @@ import Testing
         #expect(m.confirm == nil)
     }
 
+    @Test func spokenWindowConfirmationAllowsTimeForRecognition() {
+        #expect(ClientSession.confirmWait(requested: 60, limit: 3, spokenWindow: true) == 10)
+        #expect(ClientSession.confirmWait(requested: 5, limit: 3, spokenWindow: true) == 5)
+    }
+
     @Test func confirmWaitUsesTheShorterOfBrainAndSettings() {
         #expect(ClientSession.confirmWait(requested: 60, limit: 3) == 3)
         #expect(ClientSession.confirmWait(requested: 60, limit: 10) == 10)

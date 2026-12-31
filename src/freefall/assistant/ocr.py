@@ -13,18 +13,23 @@ import os
 import re
 import subprocess
 import tempfile
+import sys
+import threading
 from contextlib import suppress
 from pathlib import Path
 
 from .. import instant
-from . import ROOT, locate
+from . import ROOT, context, locate, voice_result
 
 SWIFT = r'''
 import Foundation
 import Vision
 import AppKit
 
-guard CommandLine.arguments.count == 2 || CommandLine.arguments.count == 4, let data = FileManager.default.contents(atPath: CommandLine.arguments[1]),
+guard CommandLine.arguments.count == 2 || CommandLine.arguments.count == 4 else { exit(2) }
+let path = CommandLine.arguments[1]
+let input: Data? = path == "-" ? FileHandle.standardInput.readDataToEndOfFile() : FileManager.default.contents(atPath: path)
+guard let data = input,
       let rep = NSBitmapImageRep(data: data), let image = rep.cgImage else { fputs("no image\n", stderr); exit(2) }
 let request = VNRecognizeTextRequest()
 request.recognitionLevel = .accurate
@@ -55,7 +60,6 @@ RISKY = re.compile(
     r"\b(delete|remove|erase|format|uninstall|pay|buy|purchase|order|checkout|send|submit|confirm|transfer|"
     r"sign out|log out|logout|password|passcode|unsubscribe|cancel subscription|empty trash)\b", re.I
 )
-REQUEST = locate.REQUEST
 MIN_CHARS = 3
 # The app keeps at most 8 lasting drawings; fading ones are gone before anyone can answer.
 MAX_PICKS = 8
@@ -78,7 +82,15 @@ def number(text):
     return NUMBERS.get(m[1].casefold()) if m else None
 
 
+_build_lock = threading.Lock()
+
+
 def binary():
+    with _build_lock:
+        return _binary()
+
+
+def _binary():
     exe = ROOT / "runtime/ocr-find"
     stamp = exe.with_suffix(".sha")
     digest = hashlib.sha256(SWIFT.encode()).hexdigest()
@@ -92,6 +104,17 @@ def binary():
         raise RuntimeError("swiftc failed: " + (done.stderr.strip().splitlines() or [""])[-1])
     stamp.write_text(digest)
     return exe
+
+
+def read_frame(frame):
+    """Recognise only the supplied session image, in frame pixels."""
+    if sys.platform != "darwin" or not frame.jpeg or min(frame.width, frame.height) <= 0:
+        return None
+    done = subprocess.run(
+        [str(binary()), "-", str(frame.width), str(frame.height)],
+        input=frame.jpeg, capture_output=True, timeout=3, check=True,
+    )
+    return json.loads(done.stdout)
 
 
 def read_region(rect=None):
@@ -126,7 +149,29 @@ def norm(text):
     return re.sub(r"[^\w]+", " ", text.casefold()).split()
 
 
-def occurrences(data, phrase):
+def wrapped_titles(lines, phrase):
+    """Join only aligned, closely spaced title lines. Click the first line."""
+    want = norm(phrase)
+    for first in lines:
+        prefix = norm(first["line"])
+        if not first["words"] or not prefix or len(prefix) >= len(want) or want[:len(prefix)] != prefix:
+            continue
+        a = first["words"][0]
+        for second in lines:
+            if not second["words"]:
+                continue
+            b = second["words"][0]
+            if not (0.6 * a["h"] <= b["h"] <= 1.6 * a["h"]
+                    and abs(a["x"] - b["x"]) <= a["h"]
+                    and 0.7 * a["h"] <= b["y"] - a["y"] <= 2.1 * a["h"]):
+                continue
+            title = first["line"] + " " + second["line"]
+            if norm(title)[:len(want)] == want and not RISKY.search(title):
+                yield title, first["words"]
+                break
+
+
+def occurrences(data, phrase, *, wrap=True):
     """Every place the phrase is on screen, in reading order. Tier 1: the line is the phrase."""
     want = [w for w in norm(phrase) if w not in locate.FILLER]
     found = []
@@ -144,28 +189,44 @@ def occurrences(data, phrase):
             x1, y1 = max(b["x"] + b["w"] for b in boxes), max(b["y"] + b["h"] for b in boxes)
             found.append({"tier": 1 if len(names) == len(want) else 2, "x": round((x0 + x1) / 2 + ox),
                           "y": round((y0 + y1) / 2 + oy), "left": round(x0 + ox), "line": entry["line"]})
+    if wrap and len(want) > 1:
+        for title, boxes in wrapped_titles(data["lines"], phrase):
+            left = min(b["x"] for b in boxes)
+            right = max(b["x"] + b["w"] for b in boxes)
+            y = boxes[0]["y"] + boxes[0]["h"] / 2
+            found.append({"tier": 2, "x": round((left + right) / 2 + ox), "y": round(y + oy),
+                          "left": round(left + ox), "line": title})
     return sorted(found, key=lambda m: (m["y"], m["x"]))
 
 
 def matches(data, phrase):
     """(tier, centre_x, centre_y, line) for the best places the phrase is on screen: whole lines if any."""
-    found = occurrences(data, phrase)
+    found = occurrences(data, phrase, wrap=False)
     best = min((m["tier"] for m in found), default=None)
     return [(m["tier"], m["x"], m["y"], m["line"]) for m in found if m["tier"] == best]
 
 
+def safe_phrase(request):
+    m = locate.request_match(request)
+    if not m or locate.COMPOUND.search(m[1]) or RISKY.search(m[1]):
+        return None
+    phrase = m[1].strip()
+    return phrase if len(phrase) >= MIN_CHARS else None
+
+
 def plan(data, request):
-    """What to do with a spoken request: ("click", x, y, label) / ("choose", phrase, places) / None to pass it on."""
-    m = REQUEST.fullmatch(request.strip())
-    if not m or locate.COMPOUND.search(m[1]) or len(m[1].strip()) < MIN_CHARS:
+    """Return a unique click, a choice of matches, or None."""
+    phrase = safe_phrase(request)
+    if not phrase:
         return None
-    if RISKY.search(m[1]):
-        return None
-    found = occurrences(data, m[1])
-    if not found:
+    return decision_for(phrase, occurrences(data, phrase))
+
+
+def decision_for(phrase, found):
+    if not found or any(RISKY.search(m["line"]) for m in found):
         return None
     if len(found) > 1:
-        return ("choose", m[1].strip(), found)
+        return ("choose", phrase, found)
     return ("click", found[0]["x"], found[0]["y"], found[0]["line"])
 
 
@@ -253,7 +314,7 @@ class Picks:
         except Exception:
             now = []
         near = [m for m in now if abs(m["x"] - place["x"]) <= 12 and abs(m["y"] - place["y"]) <= 12]
-        if not near:
+        if len(near) != 1 or RISKY.search(near[0]["line"]) or near[0]["line"] != place["line"]:
             await self.s.assistant_notice(f"The screen changed. Say “click {phrase}” again.")
             return True
         if self.s.stopping or self.s.guard_tripped():
@@ -263,16 +324,78 @@ class Picks:
         return True
 
 
+async def browser_links(s, phrase):
+    # Only query from a speech task. Typed requests can own the socket receive loop.
+    if ("ax.query" not in getattr(s, "capabilities", ())
+            or not (voice_result.current.get() or asyncio.current_task() is getattr(s, "transcription", None))
+            or not context.browser(s.state.get("frontmost_bundle"))):
+        return []
+    want = norm(phrase)
+    if not want:
+        return []
+    nodes = await s.ax_query()
+    frame = s.ring.newest()
+    if not frame or s.ax_frame != [frame.width, frame.height]:
+        return []
+    links = []
+    for node in nodes or ():
+        if node.get("role") != "AXLink" or not locate.available(node):
+            continue
+        name = locate.element_name(node)
+        if norm(name)[:len(want)] != want or RISKY.search(name):
+            continue
+        x, y, w, h = (node.get(k) for k in ("x", "y", "w", "h"))
+        if all(isinstance(v, (int, float)) for v in (x, y, w, h)) and w > 0 and h > 0:
+            links.append((x, y, x + w, y + h))
+    return links
+
+
+def inside_link(s, place, links):
+    point = instant.pointer_in_frame(place["x"], place["y"], s.ring.newest(), s.displays)
+    return point and any(x <= point[0] < right and y <= point[1] < bottom
+                         for x, y, right, bottom in links)
+
+
 async def handle(s, text):
     """True when the request was handled here, False to carry on to the screen model."""
-    if not (m := REQUEST.fullmatch(text.strip())) or RISKY.search(m[1]) or locate.COMPOUND.search(m[1]):
+    if not (phrase := safe_phrase(text)):
         return False
+    front = getattr(s, "state", {}).get("frontmost_bundle")
+    links = []
+    with suppress(TimeoutError, ValueError):
+        links = await browser_links(s, phrase)
     try:
         data = await asyncio.to_thread(read_screen)
     except Exception:
         return False
-    decision = plan(data, text)
+    if front != getattr(s, "state", {}).get("frontmost_bundle"):
+        await s.assistant_notice("The active app changed. Please repeat the click.")
+        return True
+    # The app may still be showing the microphone transcript over the page.
+    found = [m for m in occurrences(data, phrase) if norm(m["line"]) != norm(text)]
+    if links:
+        frame = s.ring.newest()
+        if not frame or s.ax_frame != [frame.width, frame.height]:
+            await s.assistant_notice("The screen changed. Please repeat the click.")
+            return True
+        # Ignore unrelated mentions (e.g. the voice caption) outside matching links.
+        found = [m for m in found if inside_link(s, m, links)]
+        if not found and len(links) == 1 and len(norm(phrase)) >= 3:
+            # AX supplies the full title when Vision loses its last word.
+            prefix = norm(phrase)[:-1]
+            found = [m for m in occurrences(data, " ".join(prefix)) if inside_link(s, m, links)
+                     and norm(m["line"])[:len(prefix)] == prefix and not RISKY.search(m["line"])]
+            if len(found) != 1:
+                found = []
+        if not found or (len(links) > 1 and len(found) == 1):
+            await s.assistant_notice("I couldn't identify one visible link. Say more of the title.")
+            return True
+    decision = decision_for(phrase, found)
     if not decision:
+        if context.browser(front) and re.match(r"^(?:please )?click\b", text, re.I) and (
+                not getattr(s, "health", None) or not s.health.ready("spark")):
+            await s.assistant_notice("I couldn't find a safe match on screen. Say more of the title.")
+            return True
         return False
     if s.stopping or s.guard_tripped():
         return True
@@ -282,5 +405,5 @@ async def handle(s, text):
             await s.assistant_notice(f"“{phrase}” appears {len(found)} times on screen. Say more of the name.")
         return True
     await click(decision[1], decision[2])
-    await s.assistant_notice("Clicked “" + m[1].strip() + "”")
+    await s.assistant_notice("Clicked “" + phrase + "”")
     return True

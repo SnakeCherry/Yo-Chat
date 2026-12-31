@@ -178,6 +178,10 @@ class Intent:
     query: str = ""
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
 
+    @property
+    def web_request(self):
+        return self.kind == "search" or (self.kind == "open" and self.text.startswith(("https://", "http://")))
+
 
 def _quoted(s: str) -> str | None:
     s = s.strip()

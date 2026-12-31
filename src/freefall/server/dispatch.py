@@ -138,6 +138,7 @@ class WireGate(SafetyGate):
             fast_path=cfg.risk_fast_path,
         )
 
+        self.unconfirmed = False
         self.held = session.held
         self.line = session.typed_line
 
@@ -227,6 +228,7 @@ class WireGate(SafetyGate):
             countdown_s=60,
         )
         await s.label("Working")
+        self.unconfirmed = approved is not True
         return approved is True
 
     async def finalize(self, cmd, v):
@@ -413,6 +415,8 @@ class WireSink(Executor):
         )
         result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t)
         observed = reply.get("observed")
+        if cmd.verb == "open" and s.mode in ("drive", "background"):
+            self.acknowledged_open = cmd.args["text"]
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
             display = observed.get("opened_app")
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:
