@@ -33,9 +33,8 @@ extension Executor {
   func controlApp(_ id: String) -> NSRunningApplication? {
     guard id.hasPrefix("app:") else { return Self.windowApp(id) }
     let bundle = String(id.dropFirst(4))
-    if bundle == "recent" {
-      guard let r = recentControl, r.until > clock.now(), !r.app.isTerminated else { return nil }
-      return r.app
+    if bundle == "recent" || bundle.hasPrefix("voice-window-") {
+      return rememberedWindow(bundle)?.app
     }
     let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
     guard apps.count == 1, apps[0].processIdentifier != ProcessInfo.processInfo.processIdentifier
@@ -99,10 +98,8 @@ extension Executor {
           guard let app = self.controlApp("app:" + query), app.isFinishedLaunching,
             app.isActive || self.mode == .background
           else { return nil }
-          if let win = Self.focusedWindow(app) {
-            self.recentControl = (app, win, self.clock.now() + 15)
-          }
-          return self.verified("app-open")
+          let id = self.rememberWindow(app, Self.focusedWindow(app))
+          return self.verified("app-open", windowID: id)
         }, error: "window_unavailable")
     case "named_window":
       let chords = [
@@ -118,13 +115,15 @@ extension Executor {
         finish(fail)
         return
       }
-      namedWindow(app, dest == "recent", op, keys, approved, areas, run)
+      namedWindow(app, dest, op, keys, approved, areas, run)
     default: finish(fail)
     }
   }
 
-  func verified(_ via: String) -> ExecOutcome {
-    ExecOutcome(ok: true, via: via, postedAt: clock.now(), observed: ["verified": "true"])
+  func verified(_ via: String, windowID: String? = nil) -> ExecOutcome {
+    var observed = ["verified": "true"]
+    observed["window_ref"] = windowID
+    return ExecOutcome(ok: true, via: via, postedAt: clock.now(), observed: observed)
   }
 
   static func findField(_ field: AXNode, window: AXNode) -> Bool {
@@ -210,7 +209,7 @@ extension Executor {
   }
 
   private func namedWindow(
-    _ app: NSRunningApplication, _ recent: Bool, _ op: String, _ keys: [String],
+    _ app: NSRunningApplication, _ dest: String, _ op: String, _ keys: [String],
     _ approved: AXNode?, _ areas: [CGRect], _ run: ControlRun
   ) {
     let fail = ControlRun.failure("window_unavailable")
@@ -218,8 +217,9 @@ extension Executor {
     let front = Apps.frontmost?.processIdentifier
     let candidates = ax.windows.filter { $0.role == "AXWindow" && $0.subrole != "AXDialog" }
     var picked = Self.focusedWindow(app)
+    let recent = dest == "recent" || dest.hasPrefix("voice-window-")
     if recent {
-      guard let ref = recentControl, ref.until > clock.now(),
+      guard let ref = rememberedWindow(dest),
         ref.app.processIdentifier == app.processIdentifier
       else {
         run.finish(fail)
@@ -353,8 +353,8 @@ extension Executor {
       op == "minimise" ? 5 : 2,
       check: {
         guard verify() else { return nil }
-        self.recentControl = op == "close" ? nil : (app, w, self.clock.now() + 15)
-        return self.verified("ax-window")
+        let id = self.rememberWindow(app, op == "close" ? nil : w)
+        return self.verified("ax-window", windowID: id)
       }, error: "window_unavailable")
   }
 }
