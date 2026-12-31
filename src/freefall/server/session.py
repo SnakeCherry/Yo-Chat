@@ -23,7 +23,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import assistant, draw, instant
-from ..assistant import voice_memory, voice_result
+from ..assistant import openwhispr, voice_memory, voice_result
 from ..assistant import context as desktop, control, download, login, mpvcontrol, ocr, photobooth, place, quick, rebuild, shadow100, shazam, wake
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
@@ -2094,6 +2094,44 @@ class Session:
             return False
         return self.owner or getattr(self.cfg, "drive_allowed", False) is True
 
+    async def dictate_openwhispr(self, path, recording, ready):
+        """OpenWhispr owns insertion. Local Whisper only detects the end of dictation."""
+        recorder = openwhispr.Recorder()
+        notice = "OpenWhispr stopped listening."
+        try:
+            await recorder.start(path, ready)
+            await self.assistant_notice("OpenWhispr is listening. Say “stop transcribing” to finish.")
+            recognizer = make_stt(self.cfg.stt, self.cfg)
+            while ready():
+                try:
+                    pcm = await asyncio.wait_for(recording.get(), 1)
+                except TimeoutError:
+                    item = await openwhispr.wait_item(recorder.pid)
+                    if item[1] == openwhispr.START:
+                        recorder.pid = None
+                        break
+                    continue
+                if pcm is None:
+                    notice = "The voice queue filled up. Check OpenWhispr."
+                    break
+                if not heard_speech(pcm, 24000):
+                    continue
+                async with asyncio.timeout(30):
+                    text = clean_transcript(await recognizer.transcribe(pcm, 24000))
+                if re.search(r"(?<!\w)(?:stop transcribing|stop dictation|cancel dictation)[.!?,]*$", text, re.I):
+                    break
+        except openwhispr.Unavailable as exc:
+            notice = str(exc)
+        except Exception:
+            notice = "I couldn't control OpenWhispr. Check its menu bar icon."
+        finally:
+            try:
+                await recorder.stop()
+            except Exception:
+                notice = "OpenWhispr may still be recording. Check its menu bar icon."
+            await self.assistant_notice(notice)
+            await self.emit("live.activity", who="agent", active=False)
+
     async def dictate_continuously(self, agent, recording):
         """Pauses segment local Whisper audio without returning the mic to conversation."""
         front = self.state.get("frontmost_bundle")
@@ -2103,6 +2141,10 @@ class Session:
                     and download.allowed(self) and not self.turn_busy() and not self.pending_prompt()
                     and self.state.get("frontmost_bundle") == front
                     and split_spec(self.cfg.stt)[0] == "whisper-local")
+
+        if path := openwhispr.application():
+            await self.dictate_openwhispr(path, recording, ready)
+            return
 
         try:
             await self.assistant_notice("Dictating with Whisper. Say “stop transcribing” to finish.")

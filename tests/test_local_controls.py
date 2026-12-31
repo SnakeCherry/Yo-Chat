@@ -349,6 +349,7 @@ def test_live_whisper_dictation(router, monkeypatch, result):
     from freefall.server import session
 
     monkeypatch.setattr(assistant, "current", lambda *_: router)
+    monkeypatch.setattr(session.openwhispr, "application", lambda: None)
     recognizer = SimpleNamespace(transcribe=AsyncMock(side_effect=["Transcribe this.", result, "Next sentence.", "Stop transcribing."]))
     monkeypatch.setattr(session, "make_stt", lambda *_: recognizer)
 

@@ -64,6 +64,7 @@ class LocalVoice(OpenAIRealtimeBackend):
         self._in_speech = False
         self._dictation = None
         self._dictating = False
+        self._dictation_task = None
         self._utterance = b""
 
     def url(self):
@@ -103,14 +104,24 @@ class LocalVoice(OpenAIRealtimeBackend):
         _, recording = self._dictation
         self._dictating = True
         task = asyncio.create_task(session.dictate_continuously(agent, recording))
+        self._dictation_task = task
         agent.tasks.add(task)
 
         def finished(done):
             agent.tasks.discard(done)
+            self._dictation_task = None
             self._dictation = None
             self._dictating = False
 
         task.add_done_callback(finished)
+
+    async def close(self):
+        task = self._dictation_task
+        if task is not None:
+            if not task.cancelling():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await super().close()
 
     async def send_audio(self, pcm, rate):
         if self._dictation is not None:
