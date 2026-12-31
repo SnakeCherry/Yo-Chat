@@ -309,7 +309,10 @@ class WireSink(Executor):
             # The brain refuses these first; this holds even if a caller skips it.
             return ExecResult(cmd, error="guide_mode: Guide never acts")
         if cmd.verb == "say":
-            await s.emit("say", text=cmd.args["text"])
+            if voice_result.current.get():
+                await s.emit("say", text="Please check the task on screen.")
+            else:
+                await s.emit("say", text=cmd.args["text"])
         if cmd.verb == "task":
             await s.publish_tasks()
         if s.local:

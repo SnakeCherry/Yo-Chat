@@ -411,6 +411,8 @@ class Session:
 
     async def assistant_notice(self, text):
         if feedback := voice_result.current.get():
+            if feedback.turn is not None and getattr(getattr(self.live, "backend", None), "turn", None) != feedback.turn:
+                return
             feedback.record(text)
         # The client's transient caption bubble does not invoke speech synthesis
         # or replace the confirmation pill.
@@ -2278,6 +2280,7 @@ class Session:
         await self.emit("assistant.caption", heard=wake.caption_text(text))
         feedback = voice_result.VoiceResult()
         feedback.agent = agent
+        feedback.turn = getattr(getattr(agent, "backend", None), "turn", None)
         agent.last_confirmation = None
         previous_window = getattr(agent, "voice_window", None)
         agent.voice_window = None
@@ -2313,6 +2316,12 @@ class Session:
                 agent.voice_window = previous_window
             if self.pending_prompt():
                 return {"outcome": "waiting for the user to confirm on screen"}
+            if feedback.turn is not None and not feedback.error:
+                if job is not None and job is not previous and not job.done():
+                    return feedback, job
+                pending = set(getattr(self, "side_jobs", ())) - side_jobs
+                if len(pending) == 1:
+                    return feedback, pending.pop()
             return feedback.facts(self.mode)
         finally:
             voice_result.current.reset(token)
@@ -2541,6 +2550,8 @@ class Session:
 
     async def stop(self, notify=True, keep_media=False):
         """Cancel everything in progress. keep_media leaves music and downloads running."""
+        if invalidate := getattr(getattr(self.live, "backend", None), "invalidate_turn", None):
+            invalidate()
         self.stopping = True
         self.last_adjustment = None
         self.replies.close()

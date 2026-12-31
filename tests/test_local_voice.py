@@ -20,7 +20,10 @@ def test_local_voice(monkeypatch):
             await ws.send('{"type":"session.updated"}')
             audio = json.loads(await ws.recv())
             received.append(audio["type"])
+            await ws.recv()
+            await ws.send(json.dumps({"type": "response.output_audio_transcript.delta", "delta": "Hello"}))
             await ws.send(json.dumps({"type": "response.output_audio.delta", "delta": audio["audio"]}))
+            await ws.send(json.dumps({"type": "response.done"}))
 
         backend = make_backend("local-voice", None, voice="Serena")
         assert backend.url() == "ws://127.0.0.1:18766/v1/realtime"
@@ -32,7 +35,10 @@ def test_local_voice(monkeypatch):
                 await backend.connect("private", [object()])
                 assert not await backend.send_frame(None)
                 await backend.send_audio(pcm, 24000)
-                event = await anext(backend.events())
+                await backend.respond("hello", None)
+                events = backend.events()
+                assert (await anext(events)).text == "Hello"
+                event = await anext(events)
                 assert event.kind == "audio_out" and event.audio == pcm
                 agent = LiveAgent(None, backend, None, None)
                 await agent._on_event(LiveEvent("tool_call", name="act"))
@@ -88,6 +94,7 @@ def test_confirmation_audio_must_match_the_actual_result(monkeypatch):
         monkeypatch.setattr(OpenAIRealtimeBackend, "events", events)
         backend = LocalVoice()
         backend._required_line = "That didn't run."
+        backend._responses.append((backend.turn, backend._required_line))
         result = [event async for event in backend.events()]
         if end == "turn_complete":
             assert result[0].text == "That didn't run."
@@ -159,3 +166,28 @@ def test_captions_never_prove_completion_or_override_failures():
         assert feedback.facts("guide")["outcome"] == "guidance only"
         feedback.failure("denied")
         assert feedback.facts("drive")["outcome"] == "failed"
+
+
+def test_chat_and_stale_audio(monkeypatch):
+    from freefall.live.local_voice import LocalVoice
+    from freefall.live.openai import OpenAIRealtimeBackend
+    from freefall.live.voice_guard import missed_command
+
+    for request in ["Actually close it", "Explain gravity and open YouTube", "Abre Safari", "打开浏览器"]:
+        assert missed_command(request)
+    assert not missed_command("How does gravity work?")
+
+    async def events(self):
+        for line in ["The window closed.", "I've opened YouTube.", "Mass attracts mass."]:
+            yield LiveEvent("transcript_out", text=line)
+            yield LiveEvent("audio_out", audio=line.encode())
+            yield LiveEvent("turn_complete")
+
+    async def run():
+        backend = LocalVoice()
+        backend.turn = 3
+        backend._responses.extend([(1, "The window closed."), (3, None), (3, None)])
+        monkeypatch.setattr(OpenAIRealtimeBackend, "events", events)
+        return [event.audio async for event in backend.events() if event.kind == "audio_out"]
+
+    assert asyncio.run(run()) == [b"Mass attracts mass."]

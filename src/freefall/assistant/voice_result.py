@@ -8,6 +8,7 @@ from contextvars import ContextVar
 class VoiceResult:
     def __init__(self):
         self.agent = None
+        self.turn = None
         self.window_name = ""
         self.preserves_window = False
         self.changed = asyncio.Event()

@@ -2,11 +2,12 @@
 
 import asyncio
 import json
-import re
+from collections import deque
 
 from websockets.asyncio.client import connect
 
-from ..assistant import TRANSCRIBE, wake
+from ..assistant import TRANSCRIBE
+from .voice_guard import missed_command, safe_chat
 from .base import LiveEvent
 from .openai import OpenAIRealtimeBackend
 
@@ -51,6 +52,9 @@ class LocalVoice(OpenAIRealtimeBackend):
             raise ValueError("Unknown local voice")
         self.voice = voice
         self._required_line = None
+        self.turn = 0
+        self._responses = deque()
+        self._late = None
         super().__init__("local", api_key="unused", speak=True, transcribe=None, **kw)
         self.name = self.vendor
         self._mic = bytearray()
@@ -105,7 +109,14 @@ class LocalVoice(OpenAIRealtimeBackend):
 
         task.add_done_callback(finished)
 
+    def invalidate_turn(self):
+        self.turn += 1
+        if self._late:
+            self._late.cancel()
+            self._late = None
+
     async def close(self):
+        self.invalidate_turn()
         task = self._dictation_task
         if task is not None:
             if not task.cancelling():
@@ -131,28 +142,35 @@ class LocalVoice(OpenAIRealtimeBackend):
         audio = bytearray()
         overflow = False
         async for event in super().events():
-            if self._required_line:
-                if event.kind == "transcript_out":
-                    spoken += event.text
-                    continue
+            if event.kind in ("transcript_out", "audio_out"):
+                spoken += event.text if event.kind == "transcript_out" else ""
                 if event.kind == "audio_out":
-                    overflow |= len(audio) + len(event.audio) > 48000 * 12
+                    overflow |= len(audio) + len(event.audio) > 48000 * 30
                     if not overflow:
                         audio.extend(event.audio)
-                    continue
-                if event.kind in ("turn_complete", "interrupted", "error", "closed"):
-                    required, self._required_line = self._required_line, None
-                    if event.kind == "turn_complete":
-                        yield LiveEvent("transcript_out", text=required)
-                        if not overflow and spoken.strip() == required and audio:
-                            yield LiveEvent("audio_out", audio=bytes(audio))
-                        else:
-                            yield LiveEvent("interrupted")
-                    spoken = ""
-                    audio.clear()
-                    overflow = False
+                continue
+            if event.kind in ("turn_complete", "interrupted", "error", "closed"):
+                # Realtime emits interrupted followed by turn_complete on cancellation.
+                if event.kind == "interrupted" and self._responses:
+                    self._responses[0] = (-1, None)
+                    turn, required = -1, None
+                else:
+                    turn, required = self._responses.popleft() if self._responses else (-1, None)
+                self._required_line = self._responses[-1][1] if self._responses else None
+                if event.kind == "turn_complete" and turn == self.turn:
+                    valid = spoken.strip() == required if required else safe_chat(spoken)
+                    line = required or (spoken if valid else "I can't confirm any Mac action from this conversation.")
+                    yield LiveEvent("transcript_out", text=line)
+                    if valid and audio and not overflow and (not required or len(audio) <= 48000 * 12):
+                        yield LiveEvent("audio_out", audio=bytes(audio))
+                    else:
+                        yield LiveEvent("interrupted")
+                spoken = ""
+                audio.clear()
+                overflow = False
             if event.kind == "activity":
                 if event.active:
+                    self.invalidate_turn()
                     self._utterance = b""
                 elif self._in_speech:
                     self._utterance = bytes(self._mic)
@@ -166,6 +184,8 @@ class LocalVoice(OpenAIRealtimeBackend):
             return
         if self._dictating:
             return
+        self.invalidate_turn()
+        turn = self.turn
         if TRANSCRIBE.fullmatch(transcript.strip()):
             self.prepare_dictation()
         try:
@@ -187,24 +207,34 @@ class LocalVoice(OpenAIRealtimeBackend):
         finally:
             if not self._dictating:
                 self._mute_input = False
-        if agent.closed or session.live is not agent:
+        if turn != self.turn or agent.closed or session.live is not agent:
             return
-        # A missed command must never be handed to a conversational model
-        # that has no Mac tools but can still promise to perform it.
-        request = re.sub(
-            r"^(?:(?:hey |yo )?chat[, ]+)?(?:actually[, ]+)?(?:i (?:want|need) you to |please )?",
-            "", transcript.strip(), flags=re.I,
-        )
-        if (status is None and wake.COMMAND.match(request)
-                and not re.match(r"^(?:(?:can|could|would) you )?(?:please )?(?:explain|help|thanks|thank you|work out|tell me)\b", request, re.I)):
+        if status is None and missed_command(transcript):
             status = "I couldn't verify that command. Please try again."
+        if isinstance(status, tuple):
+            feedback, job = status
+            async def finish():
+                await asyncio.wait({job}, timeout=90)
+                if self.turn == turn and session.live is agent and not agent.closed:
+                    await self.respond(transcript, feedback.facts(session.mode))
+            self._late = asyncio.create_task(finish())
+            return
+        if status == {}:
+            await session.emit("live.activity", who="agent", active=False)
+            return
+        await self.respond(transcript, status)
+
+    async def respond(self, transcript, status):
+        self._required_line = None
         if status is None:
+            self._responses.append((self.turn, None))
             await self._send({"type": "response.create"})
         elif status:
             # Isolate the result from past instructions and future conversation.
             prompt = action_prompt(transcript, status)
             # A generated paraphrase can turn a failed or pending request into success.
             self._required_line = prompt.removeprefix("Repeat exactly this sentence and nothing else: ")
+            self._responses.append((self.turn, self._required_line))
             await self._send({
                 "type": "response.create",
                 "response": {
@@ -213,8 +243,6 @@ class LocalVoice(OpenAIRealtimeBackend):
                                "content": [{"type": "input_text", "text": prompt}]}],
                 },
             })
-        else:
-            await session.emit("live.activity", who="agent", active=False)
 
     async def send_frame(self, frame, note=""):
         return False
