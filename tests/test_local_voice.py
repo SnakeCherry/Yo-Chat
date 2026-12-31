@@ -22,7 +22,7 @@ def test_local_voice(monkeypatch):
             received.append(audio["type"])
             await ws.send(json.dumps({"type": "response.output_audio.delta", "delta": audio["audio"]}))
 
-        backend = make_backend("local-voice", None)
+        backend = make_backend("local-voice", None, voice="Serena")
         assert backend.url() == "ws://127.0.0.1:18766/v1/realtime"
         assert backend.max_fps == 0
         async with serve(server, "127.0.0.1", 0) as listener:
@@ -42,6 +42,7 @@ def test_local_voice(monkeypatch):
         auth, session, kind = received
         assert auth is None and kind == "input_audio_buffer.append"
         assert not session["tools"] and "private" not in session["instructions"]
+        assert session["audio"]["output"]["voice"] == "Serena"
         assert session["audio"]["input"]["turn_detection"]["create_response"] is False
         for side in ("input", "output"):
             assert session["audio"][side]["format"]["rate"] == 24000
@@ -69,3 +70,25 @@ def test_action_reply_distinguishes_success_preview_failure_and_silence():
     outcome.failure("timeout")
     failure = action_prompt("Open Notes", outcome.facts("drive"))
     assert "too long" in failure and "Opened Notes" not in failure
+
+
+def test_confirmation_audio_must_match_the_actual_result(monkeypatch):
+    from freefall.live.base import LiveEvent
+    from freefall.live.local_voice import LocalVoice
+    from freefall.live.openai import OpenAIRealtimeBackend
+
+    async def check(words):
+        async def events(self):
+            yield LiveEvent("transcript_out", text=words)
+            yield LiveEvent("audio_out", audio=b"audio")
+            yield LiveEvent("turn_complete")
+
+        monkeypatch.setattr(OpenAIRealtimeBackend, "events", events)
+        backend = LocalVoice()
+        backend._required_line = "That didn't run."
+        result = [event async for event in backend.events()]
+        assert result[0].text == "That didn't run."
+        return [event.audio for event in result if event.kind == "audio_out"]
+
+    assert asyncio.run(check("I closed Firefox.")) == []
+    assert asyncio.run(check("That didn't run.")) == [b"audio"]

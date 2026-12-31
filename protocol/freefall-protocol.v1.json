@@ -318,6 +318,7 @@
       "type": "object", "additionalProperties": false,
       "properties": {
         "provider": {"type": ["string", "null"]},
+        "voice": {"type": ["string", "null"], "description": "Optional local Qwen speaker name."},
         "speak": {"type": ["boolean", "null"], "description": "Play the live model's voice. Spoken replies are opt-in: anything but true keeps it silent (transcripts still arrive)."}
       },
       "examples": [{}, {"provider": "gemini-live", "speak": true}]

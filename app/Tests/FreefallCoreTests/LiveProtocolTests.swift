@@ -84,6 +84,8 @@ import Testing
             try Envelope(type: EventType.liveStart, ts: 1, data: try JSONValue.from(s)).encoded()
         }
         #expect(try !wire(LiveStart()).contains("speak"))
+        #expect(try !wire(LiveStart()).contains("voice"))
+        #expect(try wire(LiveStart(provider: "local-voice", voice: "Serena")).contains(#""voice":"Serena""#))
         #expect(try wire(LiveStart(provider: "gemini-live", speak: true)).contains(#""speak":true"#))
         #expect(try wire(LiveStart(speak: false)).contains(#""speak":false"#))
     }

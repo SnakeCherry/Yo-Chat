@@ -384,6 +384,17 @@ struct SettingsView: View {
                      : "The microphone opens while you hold the talk keys, and stays open while Live is on. A chosen microphone that is unplugged falls back to the system default.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
+            Section(header: FormHeader("Voice-to-voice")) {
+                Picker("Conversation voice", selection: $state.conversationVoice) {
+                    ForEach(LiveStart.localVoices, id: \.self) { name in
+                        Text(name.replacingOccurrences(of: "_", with: " ")).tag(name)
+                    }
+                }
+                Text(state.localConversation
+                    ? "Turn Voice-to-voice off and back on to use this voice."
+                    : "Qwen speaks with this voice on your Mac. The Spoken replies setting below is separate.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
             if state.usesSpark {
                 Section(header: FormHeader("Hands-free")) {
                     Button("Open command vocabulary…") {

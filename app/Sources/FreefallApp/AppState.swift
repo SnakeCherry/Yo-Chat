@@ -239,6 +239,9 @@ final class AppState: ObservableObject {
     // Spoken replies (Settings > Voice). Applied to the next session.
     @Published var voiceOn: Bool { didSet { defaults.set(voiceOn, forKey: "voiceOn"); speechChanged() } }
     @Published var voiceEngine: SpeechSettings.Engine { didSet { defaults.set(voiceEngine.rawValue, forKey: "voiceEngine"); speechChanged() } }
+    @Published var conversationVoice: String {
+        didSet { defaults.set(conversationVoice, forKey: "conversationVoice") }
+    }
     @Published var voiceName: String { didSet { defaults.set(voiceName, forKey: "voiceName"); speechChanged() } }
     @Published var voiceRate: Double { didSet { defaults.set(voiceRate, forKey: "voiceRate"); speechChanged() } }
 
@@ -483,6 +486,8 @@ final class AppState: ObservableObject {
         // Answers are written on screen; speaking them is opt-in (off until turned on).
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? false
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
+        let savedVoice = d.string(forKey: "conversationVoice") ?? "Aiden"
+        conversationVoice = LiveStart.localVoices.contains(savedVoice) ? savedVoice : "Aiden"
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
@@ -1362,7 +1367,7 @@ final class AppState: ObservableObject {
                     self.endLive(notify: false)
                     return
                 }
-                session.startLive(provider: "local-voice")
+                session.startLive(provider: "local-voice", voice: self.conversationVoice)
             } catch {
                 guard !Task.isCancelled else { return }
                 self.endLive(notify: false)

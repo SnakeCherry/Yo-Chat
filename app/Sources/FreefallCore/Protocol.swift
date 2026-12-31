@@ -216,7 +216,10 @@ public struct LiveStart: Codable, Equatable, Sendable {
     /// Play the live model's voice. Spoken replies are opt-in: the brain sends
     /// no voice unless this is true.
     public var speak: Bool?
-    public init(provider: String? = nil, speak: Bool? = nil) {
+    public static let localVoices = ["Aiden", "Dylan", "Eric", "Ono_Anna", "Ryan", "Serena", "Sohee", "Uncle_Fu", "Vivian"]
+    public var voice: String?
+    public init(provider: String? = nil, speak: Bool? = nil, voice: String? = nil) {
+        self.voice = voice
         self.provider = provider
         self.speak = speak
     }

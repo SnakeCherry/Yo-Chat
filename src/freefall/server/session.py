@@ -457,7 +457,11 @@ class Session:
                 await self.assistant_notice("Cancelled")
 
     async def request(self, key, kind, timeout, **data):
+        feedback = voice_result.current.get() if kind == "confirm.request" else None
         if kind == "confirm.request":
+            if feedback and feedback.agent is self.live and self.live is not None:
+                self.live.last_confirmation = feedback
+                feedback.set_confirmation("pending")
             self.confirm_key = key
             self.shown_prompt = None
             if self.voice_enabled():
@@ -472,6 +476,9 @@ class Session:
         finally:
             self.pending.pop(key, None)
             if key == self.confirm_key:
+                if feedback:
+                    approved = future.done() and not future.cancelled() and future.result() is True
+                    feedback.set_confirmation("approved" if approved else "denied")
                 self.confirm_key = self.shown_prompt = None
                 self.replies.close()
 
@@ -1024,7 +1031,7 @@ class Session:
                 # The client already has a live.state with the reason; keep the
                 # session open so it can retry. Direct callers (bench) still get it.
                 with suppress(LiveStartError):
-                    await self.live_start(d.get("provider"), speak=d.get("speak") is True)
+                    await self.live_start(d.get("provider"), speak=d.get("speak") is True, voice=d.get("voice"))
             case "live.stop":
                 await self.live_stop()
             case "ax.result":
@@ -1877,6 +1884,7 @@ class Session:
         self.current = t.id
         if feedback := voice_result.current.get():
             feedback.kind = intent.kind
+            feedback.close_requested = intent.kind == "named_window" and intent.operation == "close"
             feedback.preserves_window = intent.kind == "press" and intent.keys in (("volumeup",), ("volumedown",))
             if route and (router := assistant.current(self.cfg, self.platform)):
                 feedback.target = router.target(intent) or ""
@@ -2024,6 +2032,8 @@ class Session:
                         and b.timings[-1].dispatched_t,
                     )
                 feedback = voice_result.current.get()
+                if feedback and feedback.close_requested:
+                    feedback.close_verified = bool(status == "done" and b and getattr(b.executor, "verified_control", False))
                 if (feedback and feedback.agent is self.live and self.live is not None and status == "done"
                         and self.mode in ("drive", "background") and b and intent.operation != "close"
                         and intent.kind in ("open", "named_window")):
@@ -2093,6 +2103,18 @@ class Session:
                 return "stop"
             return "chat" if conversational(phrase) else wake.interpret(router, phrase, False)
 
+        # A bare answer is never evidence that a command ran. Keep it out
+        # of general chat even when the user answered just after timeout.
+        words = wake.reply_words(router.strip(transcript))
+        if words in router.vocab.answers and not is_stop(words):
+            if self.pending_prompt() or self.confirm_key:
+                return "Please confirm on screen."
+            last = getattr(agent, "last_confirmation", None)
+            if last:
+                if last.expires > time.monotonic():
+                    return last.confirmation_reply()
+                return "There's nothing waiting for confirmation."
+            return None
         requested = voice_memory.followup(router, transcript)
         first = "command" if requested else classify_command(transcript)
         if first == "chat":
@@ -2145,6 +2167,7 @@ class Session:
         await self.emit("assistant.caption", heard=wake.caption_text(text))
         feedback = voice_result.VoiceResult()
         feedback.agent = agent
+        agent.last_confirmation = None
         previous_window = getattr(agent, "voice_window", None)
         agent.voice_window = None
         token = voice_result.current.set(feedback)
@@ -2162,7 +2185,11 @@ class Session:
             job = getattr(self, "job", None)
             if job is not None and job is not previous and not job.done() and not self.pending_prompt():
                 # Waiting for a voice reply must never cancel the underlying Mac task.
-                await asyncio.wait({job}, timeout=2.0)
+                notice = asyncio.create_task(feedback.changed.wait())
+                try:
+                    await asyncio.wait({job, notice}, timeout=2.0, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    notice.cancel()
             elif not feedback.changed.is_set() and set(getattr(self, "side_jobs", ())) - side_jobs:
                 with suppress(TimeoutError):
                     await asyncio.wait_for(feedback.changed.wait(), timeout=1.5)
@@ -2175,7 +2202,7 @@ class Session:
         finally:
             voice_result.current.reset(token)
 
-    async def live_start(self, provider=None, speak=False):
+    async def live_start(self, provider=None, speak=False, voice=None):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
 
         if self.live is not None or self.guard_tripped():
@@ -2206,7 +2233,8 @@ class Session:
             raise ValueError("live mode is off while voice stays on this Mac")
         backend = None
         try:
-            backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
+            options = {"voice": voice} if local_voice and voice is not None else {}
+            backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms, **options)
             grounder = None
             if cfg.grounder and not local_voice:
                 try:
