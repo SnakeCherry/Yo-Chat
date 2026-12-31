@@ -1802,3 +1802,25 @@ def test_voice_conversation_and_scoped_feedback(router, monkeypatch):
         assert await speak(phrase) is None
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("width", [512, 576])
+def test_silero_uses_model_window_and_preserves_context(width):
+    from freefall.assistant.wake import SpeechDetector
+
+    np = pytest.importorskip("numpy")
+    detector = SpeechDetector.__new__(SpeechDetector)
+    detector.np, detector.frame, detector.step = np, width, 512
+    frames = []
+    detector.model = SimpleNamespace(reset=lambda: None, is_speech=lambda x: frames.append(x.copy()) or False)
+    detector.reset()
+    for _ in range(4):
+        detector.voiced(b"\x00\x08" * 960)
+    assert len(frames) == 5
+    assert all(len(frame) == width for frame in frames)
+    context = width - 512
+    assert not frames[0][:context].any()
+    assert frames[0][context:].all()
+    assert frames[1].all()
+    detector.reset()
+    assert len(detector.pending) == context and not detector.pending.any()

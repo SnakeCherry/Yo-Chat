@@ -270,3 +270,70 @@ def test_live_yes_tracks_actual_close_result(router, monkeypatch, decision, veri
                 s.live = None
 
     asyncio.run(asyncio.wait_for(run(), 6))
+
+
+@pytest.mark.parametrize("spoken,answer", [("Yes.", "yes"), ("Confirm, yes.", "yes"), ("No.", "no")])
+def test_local_live_confirmation_uses_prompt_audio(router, monkeypatch, spoken, answer):
+    from types import SimpleNamespace
+    from freefall.audio.stt import LocalWhisper
+    from freefall.server.session import HEADER
+    from freefall.live.local_voice import LocalVoice
+
+    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", wake.SPEECH_URL)
+    monkeypatch.setattr(assistant, "current", lambda *args: router)
+    monkeypatch.setattr(wake, "current", lambda *args: router)
+    monkeypatch.setattr(controls, "catalog", lambda: APPS)
+    monkeypatch.setattr(wake, "load_speech_detector", lambda: None)
+    stt = AsyncMock(side_effect=["Close Firefox.", spoken])
+    monkeypatch.setattr(LocalWhisper, "transcribe", stt)
+
+    async def run():
+        async with client("drive", stt="whisper-local") as (ws, s):
+            s.health = SimpleNamespace(ready=lambda key: key == "speech")
+            s.capabilities.update(["assistant.localControls", "assistant.browser", "assistant.voiceAnswers"])
+            backend = LocalVoice()
+            backend._send = AsyncMock()
+            backend._utterance = b"\x40\x01" * 12000
+            agent = SimpleNamespace(closed=False, backend=backend)
+            s.live = agent
+
+            def feed(key):
+                for block in [b"\x00\x08" * 960] * 6 + [bytes(1920)] * 11:
+                    s.media(HEADER.pack(5, 1, 1) + key.encode() + block)
+
+            try:
+                assert not s.handsfree.allowed()
+                assert s.voice_enabled()
+                closing = asyncio.create_task(backend.reply(s, agent, "Close Firefox."))
+                prompt = await until(ws, "confirm.request")
+                key = prompt["confirm_id"]
+                assert prompt["voice_answers"]
+                feed(key)
+                assert s.replies.task is None
+                await send(ws, "assistant.promptShown", id=key)
+                await asyncio.sleep(0.05)
+                feed("b" * 32)
+                assert s.replies.task is None
+                feed(key)
+                await s.replies.task
+                assert await until(ws, "assistant.voiceAnswer") == {"id": key, "answer": answer, "automatic": "yes"}
+                assert s.pending_prompt() == key
+                backend._send.assert_not_awaited()
+                await send(ws, "confirm.reply", confirm_id=key, approved=answer == "yes")
+                if answer == "yes":
+                    cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                    assert cmd["local_control"]["target"] == FIREFOX
+                    await send(ws, "computer.command.results", results=[dict(
+                        cmd_id=cmd["cmd_id"], at=1, ok=True, observed={"verified": "true"}
+                    )])
+                await closing
+                report = str(backend._send.await_args.args[0])
+                assert ("window closed" if answer == "yes" else "wasn't approved") in report
+                feed(key)
+                assert stt.await_count == 2
+                agent.backend = SimpleNamespace(name="openai")
+                assert not s.voice_enabled()
+            finally:
+                s.live = None
+
+    asyncio.run(asyncio.wait_for(run(), 6))

@@ -134,6 +134,18 @@ class LocalVoice(OpenAIRealtimeBackend):
             return
         try:
             status = await session.local_voice_command(agent, transcript, pcm)
+            # The app routes prompt-tagged microphone frames to local Whisper
+            # independently. Don't speak over the answer or report a decision
+            # until the Mac has applied its countdown and verification checks.
+            feedback = getattr(agent, "last_confirmation", None)
+            if (isinstance(status, dict) and status.get("outcome") == "waiting for the user to confirm on screen"
+                    and feedback and feedback.confirmation and session.voice_enabled() and session.job):
+                job = session.job
+                await asyncio.wait({job}, timeout=12)
+                if job.done():
+                    status = feedback.facts(session.mode)
+                else:
+                    status = {}
         except Exception:
             status = "I couldn't process that command. Check Yo Chat."
         if agent.closed or session.live is not agent:

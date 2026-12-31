@@ -75,7 +75,7 @@ def interpret(router, text, first, *, replying=False):
 
 
 class SpeechDetector:
-    """Stream 24 kHz microphone blocks to Silero in contiguous 512-sample frames."""
+    """Feed Silero the configured step plus any context required by the model."""
 
     def __init__(self, np, sherpa):
         from .manage import SILERO, SILERO_HASH, verify
@@ -91,13 +91,19 @@ class SpeechDetector:
         config.silero_vad.threshold = 0.38
         config.silero_vad.min_speech_duration = 0.032
         config.silero_vad.min_silence_duration = 0.032
+        self.step = config.silero_vad.window_size
         self.model = sherpa.VadModel.create(config)
+        # The bundled model expects 64 previous samples plus 512 new ones.
+        # Sherpa exits the process if is_speech receives the wrong length.
+        self.frame = self.model.window_size()
+        if not 0 < self.step <= self.frame:
+            raise ValueError("Invalid Silero frame size")
         self.np = np
         self.reset()
 
     def reset(self):
         self.model.reset()
-        self.pending = self.np.empty(0, dtype=self.np.float32)
+        self.pending = self.np.zeros(self.frame - self.step, dtype=self.np.float32)
 
     def voiced(self, pcm):
         # 960 samples become 640 with a short low-pass filter before decimation.
@@ -108,9 +114,9 @@ class SpeechDetector:
         y[1::2] = (x[:, 1] + 2 * x[:, 2]) / 98304
         self.pending = np.concatenate((self.pending, y))
         speech = False
-        while len(self.pending) >= 512:
-            speech = self.model.is_speech(self.pending[:512]) or speech
-            self.pending = self.pending[512:]
+        while len(self.pending) >= self.frame:
+            speech = self.model.is_speech(self.pending[:self.frame]) or speech
+            self.pending = self.pending[self.step:]
         return speech
 
 
@@ -135,7 +141,7 @@ class ReplyListener:
 
     def active(self, key):
         return (key and self.key == key and time.monotonic() < self.deadline
-                and self.s.pending_prompt() == key and self.s.handsfree.allowed())
+                and self.s.pending_prompt() == key and self.s.handsfree.reply_allowed())
 
     def feed(self, payload):
         if len(payload) != 32 + 1920 or not self.active(self.key) or payload[:32] != self.key.encode():
@@ -169,6 +175,8 @@ class ReplyListener:
             if not router:
                 return
             words = reply_words(router.strip(words))
+            if words in ("confirm yes", "confirm, yes", "confirm no", "confirm, no"):
+                words = words.split()[-1]
             if answer := router.vocab.answers.get(words):
                 await self.s.answer_prompt(key, answer, automatic=True)
             elif (self.s.choices.pending and self.s.choices.pending[:2] == (key, "MP3")
@@ -313,12 +321,18 @@ class HandsFree:
         self.preview_sent = False
 
     def allowed(self):
+        return self.s.live is None and self.reply_allowed()
+
+    def reply_allowed(self):
+        # The local live client lends its existing mic to a visible prompt.
+        # Remote live providers must never supply approval audio.
         s = self.s
+        local_live = getattr(getattr(s.live, "backend", None), "name", None) == "local-voice"
         return (
             s.owner
             and s.health
             and s.health.ready("speech")
-            and s.live is None
+            and (s.live is None or local_live)
             and s.cfg.stt == "whisper-local"
             and s.cfg.base_url_unchecked("whisper-local") == SPEECH_URL
             and not s.guard_tripped()

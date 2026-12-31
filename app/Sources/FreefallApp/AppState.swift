@@ -953,6 +953,12 @@ final class AppState: ObservableObject {
         // The companion shows the brain's resting Listening only while the
         // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.
         s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live || $0.wakeMic || $0.replyID != nil } ?? false }
+        s.canBorrowLiveMic = { [weak self, weak s] in
+            guard let self, self.session === s else { return false }
+            return self.localConversation && self.live && self.usesSpark && self.voiceStaysLocal
+                && self.services["speech"] == "ready" && self.assistantPrefs.automaticReplies != false
+                && !self.preferenceError && !self.assistantPrefs.excludes(NSWorkspace.shared.frontmostApplication?.localizedName)
+        }
         s.replyWindowActive = { [weak self] id in self?.replyID == id }
         s.onReplyClosed = { [weak self] id in
             if self?.replyID == id { self?.endReply() }
@@ -1062,16 +1068,18 @@ final class AppState: ObservableObject {
         session?.userStop()
     }
 
-    // Borrow an active wake stream, or open a temporary mic just for this prompt.
+    // Borrow the existing local mic, or open one just for this prompt.
     func beginReply(_ id: String, seconds: Double) {
-        guard replyID == nil, id.utf8.count == 32, seconds > 0, !listening, !live,
+        guard replyID == nil, id.utf8.count == 32, seconds > 0, !listening, !live || localConversation,
               wakeToken == nil || wakeMic, assistantPrefs.automaticReplies != false, !preferenceError,
               !assistantPrefs.excludes(NSWorkspace.shared.frontmostApplication?.localizedName) else { return }
         replyID = id
         audioWatchLock.lock()
         audioReplyID = id
         audioWatchLock.unlock()
-        if !wakeMic {
+        if localConversation {
+            liveDetail = "Say yes or no"
+        } else if !wakeMic {
             testVoice?.stop()
             mic.deviceID = chosenMicrophone
             beginAudioCapture(requiresLive: false, replyOnly: true)
@@ -1117,6 +1125,7 @@ final class AppState: ObservableObject {
         audioReplyID = nil
         audioWatchLock.unlock()
         replyID = nil
+        if localConversation { liveDetail = "Ready" }
         session?.endReplyWindow(id)
         if replyOwnsMic {
             replyOwnsMic = false
@@ -1411,6 +1420,7 @@ final class AppState: ObservableObject {
 
     func endLive(notify: Bool) {
         guard live else { return }
+        if localConversation { endReply() }
         live = false
         voiceStartup?.cancel()
         voiceStartup = nil

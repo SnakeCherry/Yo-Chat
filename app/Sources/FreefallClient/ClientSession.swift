@@ -167,6 +167,7 @@ public final class ClientSession {
     let axWork = DispatchQueue(label: "freefall.ax")
     public private(set) var live: LiveState?
     /// The app owns capture and checks automatic answers against its current microphone window.
+    public var canBorrowLiveMic: () -> Bool = { false }
     public var replyWindowActive: ((String) -> Bool)?
     public var onReplyWindow: ((String, Double) -> Void)?
     public var onReplyClosed: ((String) -> Void)?
@@ -542,7 +543,7 @@ public final class ClientSession {
     }
 
     public func sendReplyAudio(_ chunk: Data, seq: UInt32, id: String) {
-        guard brainVerified, config.ownerToken != nil, !stopped, id.utf8.count == 32 else { return }
+        guard brainVerified, config.ownerToken != nil, !stopped, !playbackGate.isPlaying, id.utf8.count == 32 else { return }
         connection.send(media: MediaFrame(kind: .reply, ts: clock.now(), seq: seq, payload: Data(id.utf8) + chunk))
     }
 
@@ -1115,6 +1116,7 @@ public final class ClientSession {
         if let o = overlay {
             if o.model.voiceCaption != nil { o.model.caption(r.summary, stage: "CONFIRM") }
             let voice = r.voice_answers == true && brainVerified && config.ownerToken != nil && !stopped
+                && (live == nil || (live?.provider == "local-voice" && canBorrowLiveMic()))
             let summary = r.summary + (voice ? " · Say yes or no" : "")
             o.model.requestConfirm(id: r.confirm_id, summary: summary,
                                    countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown),

@@ -76,11 +76,11 @@ Yo Chat is a fork of [Freefall](https://github.com/walidboulanouar/freefall) by 
 
 Choose **Settings → Voice → Voice-to-voice → Conversation voice** to select a Qwen speaker. If a conversation is active, switch Voice-to-voice off and back on. The separate Spoken replies picker controls ordinary commands.
 
-For a window close, approve the prompt on screen. Saying “yes” in Voice-to-voice checks the recent confirmation status and cannot approve a blocked or expired action.
+With **Settings → Voice → Listen for confirmation replies** on, wait for **Say yes or no**, then say “yes”, “confirm yes”, or “no” before the countdown ends. The app routes that microphone audio to local Whisper for this prompt only. The Mac checks the prompt ID and deadline before accepting an answer. A late “yes” cannot revive an expired action. Anyone nearby can answer during this window. Use the on-screen buttons if voice confirmation is off.
 
 Yo Chat keeps the server warm until you quit the app. Turning off the toggle during startup cancels listening and allows model downloads to finish. For startup problems check `local/logs/voice-startup.log`. You can also run `./scripts/local-voice` manually. Yo Chat reuses a running server and leaves it running when you quit.
 
-This mode plays the server's voice even when ordinary spoken replies are disabled. For commands such as “Open Blackboard”, the bundled assistant checks the original microphone audio with local speech recognition and submits the command through the usual action and confirmation checks. Choose Drive to act or Dry Run to preview. Answer confirmation prompts in the app. The speech server receives no screen frames or Mac control tools. Use the default local models and only run a trusted server on that port.
+This mode plays the server's voice even when ordinary spoken replies are disabled. For commands such as “Open Blackboard”, the bundled assistant checks the original microphone audio with local speech recognition and submits the command through the usual action and confirmation checks. Choose Drive to act or Dry Run to preview. The speech server receives no screen frames or Mac control tools. Use the default local models and only run a trusted server on that port.
 
 ### Follow up on a window
 

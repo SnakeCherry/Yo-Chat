@@ -425,7 +425,7 @@ class Session:
 
     def voice_enabled(self):
         return ("assistant.voiceAnswers" in self.capabilities and not self.stopping
-                and self.handsfree.allowed() and assistant.current(self.cfg, self.platform) is not None)
+                and self.handsfree.reply_allowed() and assistant.current(self.cfg, self.platform) is not None)
 
     def pending_prompt(self):
         # A safety confirmation takes precedence over a suggestion.

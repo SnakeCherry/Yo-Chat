@@ -406,7 +406,7 @@ struct SettingsView: View {
                     Toggle("Listen for confirmation replies", isOn: Binding(
                         get: { state.assistantPrefs.automaticReplies ?? true },
                         set: { state.assistantPrefs.automaticReplies = $0 }))
-                    Text("Opens the Mac microphone for up to 10 seconds per prompt, even with hands-free off. Anyone nearby can answer yes or no.")
+                    Text("Say yes or no while the prompt is visible. Voice-to-voice uses its open microphone. Otherwise the mic opens for up to 10 seconds. Anyone nearby can answer.")
                         .font(T.callout).foregroundStyle(P.ink2)
                     Picker("Wake phrase", selection: $state.assistantPrefs.phrase) {
                         Text("Yo Chat").tag("Yo Chat")
