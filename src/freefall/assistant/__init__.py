@@ -698,6 +698,8 @@ def load(root):
         {norm(k): v for k, v in folders.items()},
         # Supply defaults to existing installs without rewriting personal aliases.
         {
+            "github": "https://github.com/",
+            "git hub": "https://github.com/",
             "reels": "https://www.instagram.com/reels/",
             "tiktok": "https://www.tiktok.com/",
             "tik tok": "https://www.tiktok.com/",

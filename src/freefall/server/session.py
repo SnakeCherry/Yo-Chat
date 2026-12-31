@@ -1884,6 +1884,7 @@ class Session:
         self.current = t.id
         if feedback := voice_result.current.get():
             feedback.kind = intent.kind
+            feedback.web = intent.web_request
             feedback.close_requested = intent.kind == "named_window" and intent.operation == "close"
             feedback.preserves_window = intent.kind == "press" and intent.keys in (("volumeup",), ("volumedown",))
             if route and (router := assistant.current(self.cfg, self.platform)):
@@ -2032,6 +2033,9 @@ class Session:
                         and b.timings[-1].dispatched_t,
                     )
                 feedback = voice_result.current.get()
+                if feedback and feedback.web:
+                    feedback.web_ack = bool(status == "done" and b
+                                            and getattr(b.executor, "acknowledged_open", None) == intent.text)
                 if feedback and feedback.close_requested:
                     feedback.close_verified = bool(status == "done" and b and getattr(b.executor, "verified_control", False))
                 if (feedback and feedback.agent is self.live and self.live is not None and status == "done"
@@ -2043,6 +2047,11 @@ class Session:
                         self.live.voice_window = voice_memory.Window(ref, name, time.monotonic() + 90)
                 if status == "done" and intent.kind == "sequence" and intent.text == assistant.DICTATION_HINT:
                     await self.assistant_notice(assistant.DICTATION_HINT)
+                elif status == "done" and self.mode in ("drive", "background") and intent.web_request:
+                    if b and getattr(b.executor, "acknowledged_open", None) == intent.text:
+                        await self.assistant_notice("Requested · " + (router.target(intent) or "web page"))
+                    else:
+                        await self.assistant_notice("Browser request unconfirmed.")
                 elif status == "done" and intent.operation and self.mode in ("drive", "background"):
                     await self.assistant_notice(("Done · " if b and getattr(b.executor,"verified_control",False) else "Requested · ") + ("YouTube playback" if intent.operation=="play"
                                                               else router.target(intent) or intent.operation))

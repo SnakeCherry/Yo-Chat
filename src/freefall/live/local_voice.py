@@ -155,8 +155,9 @@ class LocalVoice(OpenAIRealtimeBackend):
         elif status:
             # Isolate the result from past instructions and future conversation.
             prompt = action_prompt(transcript, status)
-            if isinstance(status, str) and getattr(agent, "last_confirmation", None):
-                self._required_line = status
+            # A generated paraphrase can turn a failed or pending request into success.
+            if isinstance(status, str) or "outcome" in status:
+                self._required_line = prompt.removeprefix("Repeat exactly this sentence and nothing else: ")
             await self._send({
                 "type": "response.create",
                 "response": {

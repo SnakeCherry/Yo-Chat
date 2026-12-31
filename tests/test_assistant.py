@@ -305,7 +305,7 @@ def test_voice_feedback(router, monkeypatch):
             c = (await until(ws, "computer.commands"))["cmds"][0]
             assert c["line"] == 'open "https://blackboard.durham.ac.uk/"'
             await ack(ws, c)
-            assert (await until(ws, "live.transcript"))["text"] == "Opened Blackboard"
+            assert (await until(ws, "live.transcript"))["text"] == "Requested · Blackboard"
             await s.job
 
     asyncio.run(asyncio.wait_for(go(), 4))
@@ -1824,3 +1824,28 @@ def test_silero_uses_model_window_and_preserves_context(width):
     assert frames[1].all()
     detector.reset()
     assert len(detector.pending) == context and not detector.pending.any()
+
+
+@pytest.mark.parametrize("phrase,url", [
+    ("Open GitHub.", "https://github.com/"),
+    ("Search up github.com.", "https://www.google.com/search?q=github.com"),
+])
+def test_web_voice_dispatch(router, monkeypatch, phrase, url):
+    from freefall.assistant.voice_result import VoiceResult, current
+
+    monkeypatch.setattr(assistant, "current", lambda *_: router)
+
+    async def run():
+        async with client("drive") as (ws, s):
+            s.capabilities.add("assistant.browser")
+            feedback = VoiceResult()
+            current.set(feedback)
+            await s.start(phrase, user=True)
+            cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            assert cmd["line"] == f'open "{url}"'
+            assert "couldn't verify" in feedback.facts("drive")
+            await ack(ws, cmd)
+            await s.job
+            assert "can't verify that it loaded" in feedback.facts("drive")
+
+    asyncio.run(asyncio.wait_for(run(), 5))

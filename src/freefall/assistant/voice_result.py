@@ -17,6 +17,8 @@ class VoiceResult:
         self.error = ""
         self.confirmation = ""
         self.expires = 0.0
+        self.web = False
+        self.web_ack = False
         self.close_requested = False
         self.close_verified = False
 
@@ -46,6 +48,11 @@ class VoiceResult:
         self.error = code or "failed"
         self.changed.set()
 
+    def web_notice(self, mode):
+        request = "the search" if self.kind == "search" else "the link"
+        background = " in the background" if mode == "background" else ""
+        return f"I asked the browser to open {request}{background}. I can't verify that it loaded."
+
     def facts(self, mode):
         if self.confirmation == "denied":
             return self.confirmation_reply()
@@ -55,6 +62,10 @@ class VoiceResult:
             return "I couldn't verify that the window closed."
         if self.error:
             return {"outcome": "failed", "reason": self.error, "details": "on screen"}
+        if self.web and mode in ("drive", "background"):
+            if not self.web_ack:
+                return "I couldn't verify that the browser received the request."
+            return self.web_notice(mode)
         if self.message:
             return {"result": self.message, **({"window": self.window_name} if self.window_name else {})}
         if mode in ("dry-run", "guide"):
