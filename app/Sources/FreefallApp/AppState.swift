@@ -322,6 +322,8 @@ final class AppState: ObservableObject {
     @Published private(set) var localConversation = false
     @Published var live = false
     @Published var liveDetail: String?
+    @Published private(set) var dictationID: String?
+    private var micActive: Bool { listening || (live && dictationID == nil) || wakeMic || replyID != nil }
     /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
     @Published var speechModel: String {
         didSet {
@@ -584,7 +586,7 @@ final class AppState: ObservableObject {
     var sharedApp: String? { privateApp.isEmpty ? nil : privateApp }
 
     var menuBarActivity: MenuBarActivity {
-        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: listening || live || wakeMic || replyID != nil)
+        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: micActive)
     }
 
     /// The streaming indicator line, while connected.
@@ -908,12 +910,32 @@ final class AppState: ObservableObject {
             if self.live { self.endLive(notify: false) }
             if lost { self.recover(after: why) }
         }
+        s.dictationHandoff = { [weak self, weak s] id, pause in
+            guard let self, let s, self.session === s, self.localConversation, self.live else { return false }
+            if pause {
+                guard self.dictationID == nil, self.replyID == nil else { return false }
+                self.dictationID = id
+                self.liveDetail = "Paused for OpenWhispr"
+                s.speakLive = false
+                s.stopSpeaking()
+                self.mic.stop()
+                self.endAudioCapture()
+                self.overlay.model.setMicLevel(0)
+                self.overlay.model.set(state: .idle)
+            } else {
+                guard self.dictationID == id else { return false }
+                self.dictationID = nil
+                s.speakLive = self.liveVoice
+                self.startConversationMic()
+            }
+            return true
+        }
         s.events.localPlayback = { [weak self, weak s] playing in
-            guard let self, self.session === s, self.localConversation else { return }
+            guard let self, self.session === s, self.localConversation, self.dictationID == nil else { return }
             self.liveDetail = playing ? "Speaking" : "Ready"
         }
         s.events.liveActivity = { [weak self, weak s] activity in
-            guard let self, self.session === s, self.localConversation, self.liveDetail != "Speaking" else { return }
+            guard let self, self.session === s, self.localConversation, self.dictationID == nil, self.liveDetail != "Speaking" else { return }
             if activity.who == "user" {
                 self.liveDetail = activity.active ? "Hearing you" : "Thinking…"
             } else if !activity.active {
@@ -929,13 +951,7 @@ final class AppState: ObservableObject {
                     return
                 }
                 guard self.liveDetail == "Starting" else { return }
-                self.liveDetail = "Ready"
-                self.mic.deviceID = self.chosenMicrophone
-                self.beginAudioCapture(requiresLive: true)
-                do { try self.mic.start() } catch {
-                    self.endLive(notify: true)
-                    self.overlay.model.showError("Microphone unavailable")
-                }
+                self.startConversationMic()
                 return
             }
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
@@ -952,10 +968,10 @@ final class AppState: ObservableObject {
         }
         // The companion shows the brain's resting Listening only while the
         // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.
-        s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live || $0.wakeMic || $0.replyID != nil } ?? false }
+        s.microphoneOpen = { [weak self] in self?.micActive ?? false }
         s.canBorrowLiveMic = { [weak self, weak s] in
             guard let self, self.session === s else { return false }
-            return self.localConversation && self.live && self.usesSpark && self.voiceStaysLocal
+            return self.localConversation && self.live && self.dictationID == nil && self.usesSpark && self.voiceStaysLocal
                 && self.services["speech"] == "ready" && self.assistantPrefs.automaticReplies != false
                 && !self.preferenceError && !self.assistantPrefs.excludes(NSWorkspace.shared.frontmostApplication?.localizedName)
         }
@@ -1314,7 +1330,7 @@ final class AppState: ObservableObject {
     /// without PCM stops: Live ends, push to talk stops listening. Quiet
     /// audio still delivers PCM, so it stays healthy.
     func checkMicrophoneAudio() {
-        guard listening || live || wakeMic || replyID != nil else { return }
+        guard micActive else { return }
         let now = audioClock()
         audioWatchLock.lock()
         let stalled = audioWatch.check(now: now)
@@ -1349,6 +1365,29 @@ final class AppState: ObservableObject {
     let voiceServer = LocalVoiceServer()
     private var voiceStartup: Task<Void, Never>?
 
+    private func startConversationMic() {
+        mic.deviceID = chosenMicrophone
+        beginAudioCapture(requiresLive: true)
+        do {
+            try mic.start()
+            liveDetail = "Ready"
+            overlay.model.set(state: .listening)
+        } catch {
+            endLive(notify: true)
+            overlay.model.showError("Microphone unavailable")
+        }
+    }
+
+    func prepareLocalConversation(_ session: ClientSession) {
+        setHandsFree(false)
+        endReply()
+        session.stopSpeaking()
+        localConversation = true
+        live = true
+        liveDetail = "Starting"
+        session.speakLive = liveVoice
+    }
+
     func setLocalConversation(_ on: Bool) {
         if !on {
             if localConversation { endLive(notify: true) }
@@ -1360,13 +1399,7 @@ final class AppState: ObservableObject {
             overlay.model.showError("Connect to the Yo Chat local brain first")
             return
         }
-        setHandsFree(false)
-        endReply()
-        session.stopSpeaking()
-        localConversation = true
-        live = true
-        liveDetail = "Starting"
-        session.speakLive = liveVoice
+        prepareLocalConversation(session)
         voiceStartup = Task { @MainActor [weak self, weak session] in
             guard let self else { return }
             do {
@@ -1425,6 +1458,7 @@ final class AppState: ObservableObject {
         voiceStartup?.cancel()
         voiceStartup = nil
         localConversation = false
+        dictationID = nil
         session?.speakLive = liveVoice
         liveDetail = nil
         mic.stop()

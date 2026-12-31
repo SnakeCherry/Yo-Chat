@@ -119,6 +119,7 @@ public final class ClientSession {
     /// Live voice playback, copied from `config` so turning spoken replies off
     /// in Settings silences the session that is already open.
     public var speakLive: Bool { didSet { if oldValue, !speakLive { voice.flush() } } }
+    public var dictationHandoff: (String, Bool) -> Bool = { _, _ in false }
     public var events = SessionEvents()
     public let clock = SessionClock()
     public let executor: Executor
@@ -915,6 +916,14 @@ public final class ClientSession {
                 let preview = data["preview"] == "yes"
                 overlay?.model.caption(preview ? "Listening…" : "Checking command…", heard: text,
                                        stage: preview ? "PREVIEW" : "HEARD")
+            }
+        case "assistant.dictation":
+            guard brainVerified, config.ownerToken != nil, !stopped, live?.provider == "local-voice",
+                  let data = try? env.payload([String: String].self),
+                  let id = data["id"], id.hasPrefix("dictation-"),
+                  let action = data["action"], action == "pause" || action == "resume" else { return }
+            if dictationHandoff(id, action == "pause"), action == "pause" {
+                send("assistant.dictation.paused", ["id": id])
             }
         case "assistant.voiceAnswer":
             guard brainVerified, config.ownerToken != nil, !stopped,
