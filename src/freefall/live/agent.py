@@ -454,6 +454,8 @@ class LiveAgent:
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
+            if ev.final and self.backend.name == "local-voice":
+                await self.backend.reply(s, self, ev.text)
         elif ev.kind == "transcript_out":
             self.agent_text += ev.text
             await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=False)

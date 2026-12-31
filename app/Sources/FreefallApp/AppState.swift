@@ -244,7 +244,7 @@ final class AppState: ObservableObject {
 
     /// The Live model's voice plays only with Speak replies on (opt-in, off by
     /// default) and never in a quiet session.
-    var liveVoice: Bool { voiceOn && !quietSessions }
+    var liveVoice: Bool { (voiceOn || localConversation) && !quietSessions }
 
     var speechSettings: SpeechSettings {
         SpeechSettings(enabled: voiceOn && wakeToken == nil, engine: usesSpark ? .system : voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
@@ -316,6 +316,7 @@ final class AppState: ObservableObject {
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
     @Published var listening = false
+    @Published private(set) var localConversation = false
     @Published var live = false
     @Published var liveDetail: String?
     /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
@@ -548,7 +549,7 @@ final class AppState: ObservableObject {
     /// Live is on), and OpenAI when its key is saved (speech-to-text and the
     /// safety check).
     func recipients(includeLive: Bool) -> [String] {
-        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
+        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive && !localConversation ? LiveProviders.forApp(liveProvider) : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
                               voiceLocal: voiceStaysLocal)
     }
@@ -881,7 +882,7 @@ final class AppState: ObservableObject {
                 self.notify(.reconnected, state: .done)
             }
             // A reconnect keeps Live on, unless the voice now stays on this Mac.
-            if self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
+            if self.live && !self.localConversation && !self.voiceKeptLocal && !self.voiceStaysLocal {
                 s.startLive(provider: LiveProviders.forApp(self.liveProvider))
             } else if self.live {
                 self.endLive(notify: false)
@@ -902,8 +903,36 @@ final class AppState: ObservableObject {
             if self.live { self.endLive(notify: false) }
             if lost { self.recover(after: why) }
         }
+        s.events.localPlayback = { [weak self, weak s] playing in
+            guard let self, self.session === s, self.localConversation else { return }
+            self.liveDetail = playing ? "Speaking" : "Ready"
+        }
+        s.events.liveActivity = { [weak self, weak s] activity in
+            guard let self, self.session === s, self.localConversation, self.liveDetail != "Speaking" else { return }
+            if activity.who == "user" {
+                self.liveDetail = activity.active ? "Hearing you" : "Thinking…"
+            } else if !activity.active {
+                self.liveDetail = "Ready"
+            }
+        }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
+            if self.localConversation {
+                guard l.on, l.provider == "local-voice" else {
+                    self.endLive(notify: l.on)
+                    self.overlay.model.showError("Check the local voice server on port 18766")
+                    return
+                }
+                guard self.liveDetail == "Starting" else { return }
+                self.liveDetail = "Ready"
+                self.mic.deviceID = self.chosenMicrophone
+                self.beginAudioCapture(requiresLive: true)
+                do { try self.mic.start() } catch {
+                    self.endLive(notify: true)
+                    self.overlay.model.showError("Microphone unavailable")
+                }
+                return
+            }
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
             if !l.on && self.live { self.endLive(notify: false) }
         }
@@ -1303,6 +1332,45 @@ final class AppState: ObservableObject {
 
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
+    let voiceServer = LocalVoiceServer()
+    private var voiceStartup: Task<Void, Never>?
+
+    func setLocalConversation(_ on: Bool) {
+        if !on {
+            if localConversation { endLive(notify: true) }
+            return
+        }
+        guard !live, !listening, !quietSessions, disclosureAccepted,
+              status == .connected, let session,
+              let url = BrainLaunch.sessionURL(brainURL), brain.ownerConnection(for: url) != nil else {
+            overlay.model.showError("Connect to the Yo Chat local brain first")
+            return
+        }
+        setHandsFree(false)
+        endReply()
+        session.stopSpeaking()
+        localConversation = true
+        live = true
+        liveDetail = "Starting"
+        session.speakLive = liveVoice
+        voiceStartup = Task { @MainActor [weak self, weak session] in
+            guard let self else { return }
+            do {
+                try await self.voiceServer.ensureRunning()
+                guard !Task.isCancelled, self.localConversation else { return }
+                guard let session, self.session === session, self.status == .connected else {
+                    self.endLive(notify: false)
+                    return
+                }
+                session.startLive(provider: "local-voice")
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.endLive(notify: false)
+                self.overlay.model.showError("Voice startup failed. See local/logs/voice-startup.log")
+            }
+        }
+    }
+
     func setLive(_ on: Bool) {
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
@@ -1339,6 +1407,10 @@ final class AppState: ObservableObject {
     func endLive(notify: Bool) {
         guard live else { return }
         live = false
+        voiceStartup?.cancel()
+        voiceStartup = nil
+        localConversation = false
+        session?.speakLive = liveVoice
         liveDetail = nil
         mic.stop()
         endAudioCapture()

@@ -39,6 +39,12 @@ struct PopoverView: View {
             }
             askField.padding(.horizontal, 14)
             talkHint.padding(.horizontal, 14).padding(.top, 6)
+            Toggle(state.localConversation ? "Voice-to-voice · \(state.liveDetail ?? "Starting")" : "Voice-to-voice · on this Mac", isOn: Binding(
+                get: { state.localConversation }, set: { state.setLocalConversation($0) }))
+                .toggleStyle(.switch).controlSize(.small)
+                .disabled(!state.localConversation && (state.live || state.listening || state.status != .connected))
+                .help("Streams your microphone to the local speech-to-speech server and plays spoken replies. Use headphones.")
+                .padding(.horizontal, 14)
             if let note = state.talkMovedNote ?? state.shortcutNote {
                 shortcutNotice(note, dismissable: state.talkMovedNote != nil).padding(.horizontal, 14).padding(.top, 6)
             }
@@ -197,11 +203,12 @@ struct PopoverView: View {
             if state.usesSpark {
                 Toggle(wakeLabel, isOn: Binding(get: { state.wakeToken != nil }, set: { state.setHandsFree($0) }))
                     .toggleStyle(.switch).controlSize(.small)
-                    .disabled(state.wakeToken == nil && (state.services["speech"] != "ready" || state.listening || !state.voiceStaysLocal))
+                    .disabled(state.wakeToken == nil && (state.live || state.services["speech"] != "ready" || state.listening || !state.voiceStaysLocal))
                     .help("Keeps the mic on locally for “\(state.assistantPrefs.phrase)”. Follow up for \(state.assistantPrefs.seconds) seconds.")
             } else {
                 Toggle("Live", isOn: Binding(get: { state.live }, set: { state.setLive($0) }))
                     .toggleStyle(.switch).controlSize(.small)
+                    .disabled(state.localConversation)
                     .help(state.liveDetail ?? "Talk while Yo Chat watches and acts")
             }
         }

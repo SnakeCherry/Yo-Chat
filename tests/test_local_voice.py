@@ -42,6 +42,7 @@ def test_local_voice(monkeypatch):
         auth, session, kind = received
         assert auth is None and kind == "input_audio_buffer.append"
         assert not session["tools"] and "private" not in session["instructions"]
+        assert session["audio"]["input"]["turn_detection"]["create_response"] is False
         for side in ("input", "output"):
             assert session["audio"][side]["format"]["rate"] == 24000
 
@@ -51,3 +52,20 @@ def test_local_voice(monkeypatch):
 def test_refuses_redirect():
     error = ValueError("redirect")
     assert DirectConnection("ws://127.0.0.1").process_redirect(error) is error
+
+
+def test_action_reply_distinguishes_success_preview_failure_and_silence():
+    from freefall.assistant.voice_result import VoiceResult
+    from freefall.live.local_voice import action_prompt
+
+    outcome = VoiceResult()
+    outcome.kind, outcome.target = "open", "Notes"
+    assert not outcome.facts("drive")
+    preview = action_prompt("Open Notes", outcome.facts("dry-run"))
+    assert "would open Notes" in preview
+    outcome.record("Opened Notes")
+    prompt = action_prompt("Open Notes", outcome.facts("drive"))
+    assert "Opened Notes" in prompt and "Repeat exactly" not in prompt
+    outcome.failure("timeout")
+    failure = action_prompt("Open Notes", outcome.facts("drive"))
+    assert "too long" in failure and "Opened Notes" not in failure
