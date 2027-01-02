@@ -384,8 +384,8 @@ def test_search_stays_scoped(phrase):
 
 @pytest.mark.parametrize("heard,ok,observed,expected", [
     ("Open You Tube.", True, {"open": "url", "web_visible": "true"}, "YouTube is visible in the browser."),
-    ("Open YouTube.", True, {"open": "url"}, "I couldn't confirm that YouTube opened."),
-    ("Open YouTube.", True, {"verified": "true"}, "I couldn't confirm that YouTube opened."),
+    ("Open YouTube.", True, {"open": "url"}, "I asked the browser to open the link."),
+    ("Open YouTube.", True, {"verified": "true"}, "I asked the browser to open the link."),
     ("Open YouTube.", False, {"open": "url", "web_visible": "true"}, "That didn't work."),
 ])
 def test_youtube_voice_requires_visible_destination(router, monkeypatch, heard, ok, observed, expected):

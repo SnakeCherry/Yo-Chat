@@ -191,3 +191,30 @@ def test_chat_and_stale_audio(monkeypatch):
         return [event.audio async for event in backend.events() if event.kind == "audio_out"]
 
     assert asyncio.run(run()) == [b"Mass attracts mass."]
+
+
+def test_chat_starts_before_turn_end_without_replaying_audio(monkeypatch):
+    from freefall.live.local_voice import LocalVoice
+    from freefall.live.openai import OpenAIRealtimeBackend
+
+    async def run():
+        resume = asyncio.Event()
+
+        async def events(self):
+            yield LiveEvent("transcript_out", text="Mass attracts mass.")
+            yield LiveEvent("audio_out", audio=b"first")
+            await resume.wait()
+            yield LiveEvent("transcript_out", text=" This is gravity.")
+            yield LiveEvent("audio_out", audio=b"second")
+            yield LiveEvent("turn_complete")
+
+        monkeypatch.setattr(OpenAIRealtimeBackend, "events", events)
+        backend = LocalVoice()
+        backend._responses.append((backend.turn, None))
+        stream = backend.events()
+        assert (await anext(stream)).text == "Mass attracts mass."
+        assert (await asyncio.wait_for(anext(stream), 1)).audio == b"first"
+        resume.set()
+        assert [ev.audio async for ev in stream if ev.kind == "audio_out"] == [b"second"]
+
+    asyncio.run(run())

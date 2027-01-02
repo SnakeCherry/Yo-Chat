@@ -56,7 +56,7 @@ class VoiceResult:
     def web_notice(self, mode):
         request = "the search" if self.kind == "search" else "the link"
         background = " in the background" if mode == "background" else ""
-        return f"I asked the browser to open {request}{background}. I can't verify that it loaded."
+        return f"I asked the browser to open {request}{background}."
 
     def facts(self, mode):
         if self.confirmation == "denied":
@@ -78,8 +78,6 @@ class VoiceResult:
                 return "I can see the requested address in the browser."
             if not self.web_ack:
                 return "I couldn't verify that the browser received the request."
-            if mode == "drive" and self.target == "YouTube":
-                return "I couldn't confirm that YouTube opened."
             return self.web_notice(mode)
         if mode in ("drive", "background") and self.report:
             return self.report
