@@ -72,7 +72,7 @@ class LocalVoice(OpenAIRealtimeBackend):
         self._ws = await self._cm.__aenter__()
         update = self.session_update(
             "You are Yo Chat. Answer briefly in natural spoken language. "
-            "Answer questions directly. Mac actions run separately. Never promise to act or claim you performed an action in conversation.", []
+            "Answer questions directly. Mac actions run separately. Never promise to act or claim you performed an action in conversation. Do not append verification disclaimers.", []
         )
         session = update["session"]
         session.pop("tool_choice")
@@ -141,6 +141,7 @@ class LocalVoice(OpenAIRealtimeBackend):
         spoken = ""
         audio = bytearray()
         overflow = False
+        sent = 0
         async for event in super().events():
             if event.kind in ("transcript_out", "audio_out"):
                 if not self._responses or self._responses[0][0] != self.turn:
@@ -153,6 +154,22 @@ class LocalVoice(OpenAIRealtimeBackend):
                     overflow |= len(audio) + len(event.audio) > 48000 * 30
                     if not overflow:
                         audio.extend(event.audio)
+                # The local server sends text ahead of synthesis. Release chat
+                # at sentence boundaries, keeping exact action reports atomic.
+                turn, required = self._responses[0]
+                if not required and audio and not overflow and spoken.rstrip().endswith((".", "!", "?", "。", "！", "？")):
+                    if not safe_chat(spoken):
+                        overflow = True
+                        audio.clear()
+                        continue
+                    if len(spoken) > sent:
+                        yield LiveEvent("transcript_out", text=spoken[sent:])
+                        sent = len(spoken)
+                    for offset in range(0, len(audio), 24000):
+                        if turn != self.turn:
+                            break
+                        yield LiveEvent("audio_out", audio=bytes(audio[offset:offset + 24000]))
+                    audio.clear()
                 continue
             if event.kind in ("turn_complete", "interrupted", "error", "closed"):
                 # Realtime emits interrupted followed by turn_complete on cancellation.
@@ -164,17 +181,19 @@ class LocalVoice(OpenAIRealtimeBackend):
                 self._required_line = self._responses[-1][1] if self._responses else None
                 if event.kind == "turn_complete" and turn == self.turn:
                     valid = spoken.strip() == required if required else safe_chat(spoken)
-                    line = required or (spoken if valid else "I can't confirm any Mac action from this conversation.")
-                    yield LiveEvent("transcript_out", text=line)
+                    line = required or (spoken[sent:] if valid else "")
+                    if line:
+                        yield LiveEvent("transcript_out", text=line)
                     if valid and audio and not overflow and (not required or len(audio) <= 48000 * 12):
                         # Respect the transport frame limit after verifying the full transcript.
                         for offset in range(0, len(audio), 24000):
                             if turn != self.turn:
                                 break
                             yield LiveEvent("audio_out", audio=bytes(audio[offset:offset + 24000]))
-                    else:
+                    elif not sent or not valid or overflow:
                         yield LiveEvent("interrupted")
                 spoken = ""
+                sent = 0
                 audio.clear()
                 overflow = False
             if event.kind == "activity":

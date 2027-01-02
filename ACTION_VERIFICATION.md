@@ -22,7 +22,7 @@ The local voice backend checks the server transcript against the required line b
 
 ## Limits to validate
 
-- Local voice queues generated replies by turn and drops stale audio. It relies on the local server emitting ordered responses. Conversation filtering is heuristic and buffers up to 30 seconds of speech. It may suppress useful answers or miss unfamiliar claims.
+- Local voice queues generated replies by turn and drops stale audio. It relies on the local server emitting ordered responses. Conversation filtering is heuristic. Chat audio can start at the first checked sentence while action audio waits for an exact match. It may suppress useful answers or miss unfamiliar claims.
 - The Mac can omit Accessibility attributes. Missing evidence means an unconfirmed result. Link checks use process-local tokens and selected-tab identity when exposed. A page can still change between the last check and a click.
 - The automatic open-and-type path accepts Notes, TextEdit and Pages. It does not create a new document or select a field. A missing text area stops insertion.
 - Unsupported shortcuts, external helpers and general planner jobs do not have a universal completion check. No step is automatically repeated for lack of evidence.

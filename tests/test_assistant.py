@@ -1846,7 +1846,8 @@ def test_web_voice_dispatch(router, monkeypatch, phrase, url):
             assert "couldn't verify" in feedback.facts("drive")
             await ack(ws, cmd)
             await s.job
-            assert "can't verify that it loaded" in feedback.facts("drive")
+            target = "the search" if phrase.startswith("Search") else "the link"
+            assert feedback.facts("drive") == f"I asked the browser to open {target}."
 
     asyncio.run(asyncio.wait_for(run(), 5))
 
